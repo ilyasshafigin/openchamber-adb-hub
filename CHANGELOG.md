@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.7.0]
+
+### Added
+
+- Use **Let Android choose** in **Deep Links** to open a link on the selected device without choosing an app first. **Open in app** still targets the saved app and never falls back to another handler.
+
+### Changed
+
+- Put **Refresh** beside the **Target** heading and collapse the device and app picker under **Change** when a target is already saved. Move Wi-Fi and ADB recovery controls to **Connection settings**.
+- Group app controls separately from **Device tools** and **Logcat**. The groups sit side by side on wide panels and stack at full width on narrow panels. When the selected device differs from the saved app target, show which device app controls and each Deep Links action will use.
+- Group destructive actions under **Clear data & uninstall**, keeping the existing target confirmation.
+
 ## [0.6.0]
 
 ### Added

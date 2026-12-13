@@ -68,7 +68,7 @@ export function createAdbHubServer(options: {
       }
       if (req.method === "GET" && url.pathname === "/apk/status") { reply(200, installer.status(url.searchParams.get("id"))); return; }
       if (req.method === "GET" && url.pathname === "/logcat/state") { reply(200, logcat.snapshot()); return; }
-      if (req.method !== "POST" || !["/adb/restart-server", "/adb/reconnect-offline", "/adb/wifi/pair", "/adb/wifi/connect", "/actions", "/permissions/settings", "/permissions/change", "/deep-links/open", "/screenshot", "/screenshot/copy", "/apk/start", "/apk/chunk", "/apk/commit", "/apk/cancel", "/selection-changed", "/project-apps-changed", "/logcat/start", "/logcat/stop", "/logcat/clear"].includes(url.pathname)) { reply(404, { message: "Route not found." }); req.resume(); return; }
+      if (req.method !== "POST" || !["/adb/restart-server", "/adb/reconnect-offline", "/adb/wifi/pair", "/adb/wifi/connect", "/actions", "/permissions/settings", "/permissions/change", "/deep-links/open", "/deep-links/open-on-device", "/screenshot", "/screenshot/copy", "/apk/start", "/apk/chunk", "/apk/commit", "/apk/cancel", "/selection-changed", "/project-apps-changed", "/logcat/start", "/logcat/stop", "/logcat/clear"].includes(url.pathname)) { reply(404, { message: "Route not found." }); req.resume(); return; }
       const chunks: Buffer[] = [];
       let bytes = 0;
       const bodyLimit = url.pathname === "/apk/chunk" ? 64_000 : 8192;
@@ -128,6 +128,11 @@ export function createAdbHubServer(options: {
         await controller.changePermission({ serial: body.serial, packageName: body.packageName }, body.userId, body.permission, body.change);
       } else if (url.pathname === "/deep-links/open") {
         await controller.openDeepLink({ serial: body.serial, packageName: body.packageName }, body.url);
+      } else if (url.pathname === "/deep-links/open-on-device") {
+        if (Object.keys(body).length !== 2 || !Object.hasOwn(body, "serial") || !Object.hasOwn(body, "url")) {
+          throw new SafeError("Expected only a device serial and a link.");
+        }
+        await controller.openDeepLinkOnDevice(body.serial, body.url);
       } else if (url.pathname === "/selection-changed" || url.pathname === "/project-apps-changed") {
         if (Object.keys(body).length) throw new SafeError("Expected an empty object.");
         await options.emit(url.pathname === "/selection-changed" ? SELECTION_CHANGED : PROJECT_APPS_CHANGED);

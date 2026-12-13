@@ -111,7 +111,7 @@ export function createAdbConnection(options: Options) {
   function cancelRestart(): void {
     restartConfirmation = false;
     render();
-    app.querySelector<HTMLElement>('.picker-heading-actions [data-focus-key="button:Restart ADB server"] button')?.focus({ preventScroll: true });
+    app.querySelector<HTMLElement>('[data-focus-key="button:Restart ADB server"] button')?.focus({ preventScroll: true });
   }
 
   function recoverAdb(action: AdbRecovery): void {
@@ -121,10 +121,13 @@ export function createAdbConnection(options: Options) {
     invoke(() => model.recoverAdb(action));
   }
 
-  function mountHeadingActions(headingActions: HTMLElement, current: HubState): void {
+  function mountRefresh(headingActions: HTMLElement, current: HubState): void {
     const recoveryBusy = !!current.adbRecovery;
-    const blockedRecovery = recoveryBlocked(current);
     button(headingActions, 'Refresh', () => invoke(() => model.refresh()), wifiBusy || current.projectLoading || current.loadingDevices || current.loadingPackages || current.saving || !!current.running || recoveryBusy, current.loadingDevices);
+  }
+
+  function mountRestart(headingActions: HTMLElement, current: HubState): void {
+    const blockedRecovery = recoveryBlocked(current);
     button(headingActions, 'Restart ADB server', () => {
       if (recoveryBlocked(getState())) return;
       restartConfirmation = true; render();
@@ -164,7 +167,8 @@ export function createAdbConnection(options: Options) {
   }
 
   return {
-    mountHeadingActions, mountConfirmation, mountDeviceControls, closeWifi,
+    mountRefresh, mountRestart, mountConfirmation, mountDeviceControls, closeWifi,
+    hasActiveFlow: () => wifiOpen || restartConfirmation,
     closeWifiIfOpen: () => { if (wifiOpen) closeWifi(); },
     closeWifiIfInactive: () => { if (wifiOpen && (getSurface() !== 'panel' || getMode() !== 'target')) closeWifi(); },
     resetRestart: () => { restartConfirmation = false; },

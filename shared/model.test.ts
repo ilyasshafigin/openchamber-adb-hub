@@ -3,7 +3,7 @@ import { HostRequestError, requestedGuestCapabilities } from '@openchamber/sdk';
 import type { GuestProjectsSnapshot, GuestRequest, GuestStorageOptions, HostReadyContext, JsonValue, ToastRequest } from '@openchamber/sdk';
 import { parseManifestJson } from '@openchamber/sdk/schemas';
 import manifest from '../package.json';
-import { HubModel, type HubState } from './model';
+import { canOpenDeepLinkOnDevice, HubModel, type HubState } from './model';
 import { PACKAGES_CHANGED, PROJECT_APPS_CHANGED, SELECTION_CHANGED, type Device } from './protocol';
 
 const projects: GuestProjectsSnapshot = { kind: 'projects', state: 'ready', projects: [
@@ -14,7 +14,7 @@ const market = { serial: 'phone', packageName: 'com.example.market' };
 const finance = { serial: 'emu', packageName: 'com.example.finance' };
 const transport = { userId: 10, transportId: '7', generation: '123e4567-e89b-42d3-a456-426614174000' };
 
-function setup(overrides: { onProjects?: ConstructorParameters<typeof HubModel>[0]['onProjects']; listWorktrees?: ConstructorParameters<typeof HubModel>[0]['listWorktrees']; readFile?: ConstructorParameters<typeof HubModel>[0]['readFile']; projectWaitMs?: number; actionError?: string; deepLinkError?: string; actionTarget?: () => Promise<unknown>; appDetails?: () => Promise<unknown>; permissions?: () => Promise<unknown>; permissionSettingsError?: string; permissionChangeError?: string; recovery?: () => Promise<void> } = {}) {
+function setup(overrides: { onProjects?: ConstructorParameters<typeof HubModel>[0]['onProjects']; listWorktrees?: ConstructorParameters<typeof HubModel>[0]['listWorktrees']; readFile?: ConstructorParameters<typeof HubModel>[0]['readFile']; projectWaitMs?: number; actionError?: string; deepLinkError?: string; deviceDeepLink?: () => Promise<void>; beforePackages?: () => Promise<void>; actionTarget?: () => Promise<unknown>; appDetails?: () => Promise<unknown>; permissions?: () => Promise<unknown>; permissionSettingsError?: string; permissionChangeError?: string; recovery?: () => Promise<void> } = {}) {
   const persisted = new Map<string, JsonValue>();
   const actions: unknown[] = [];
   const toasts: ToastRequest[] = [];
@@ -66,6 +66,11 @@ function setup(overrides: { onProjects?: ConstructorParameters<typeof HubModel>[
           if (overrides.actionError) return { status: 400, body: JSON.stringify({ message: overrides.actionError }) };
         }
         if (request.path === '/deep-links/open' && overrides.deepLinkError) return { status: 400, body: JSON.stringify({ message: overrides.deepLinkError }) };
+        if (request.path === '/deep-links/open-on-device') {
+          try { await overrides.deviceDeepLink?.(); }
+          catch (error) { return { status: 400, body: JSON.stringify({ message: (error as Error).message }) }; }
+        }
+        if (request.path === '/packages') await overrides.beforePackages?.();
         if (request.path === '/selection-changed') for (const listener of eventListeners) listener({ topic: SELECTION_CHANGED, data: null });
         const payload = request.path === '/devices' ? { devices } : request.path === '/packages'
           ? { packages: [request.query?.serial === 'phone' ? market.packageName : finance.packageName] } : { ok: true };
@@ -795,11 +800,12 @@ test('deep links and commands are mutually exclusive and a changed project or wo
     const pending = hub.model.openDeepLink('example://path');
     expect(hub.state().running).toBe('deep-link');
     await hub.model.run('launch');
+    await hub.model.openDeepLinkOnDevice('example://path');
     hub.switchTo(destination);
     resolve();
     await pending;
     expect(env.actions).toEqual([]);
-    expect(env.requests.filter(request => request.path === '/deep-links/open')).toEqual([]);
+    expect(env.requests.filter(request => request.path.startsWith('/deep-links/'))).toEqual([]);
   }
 });
 
@@ -812,6 +818,131 @@ test('deep link preflight rejects a changed persisted target', async () => {
   await hub.model.openDeepLink('example://path');
   expect(env.requests.filter(request => request.path === '/deep-links/open')).toEqual([]);
   expect(hub.state().target).toEqual(finance);
+});
+
+test('device deep links are available before package inventory with no saved target', async () => {
+  const packages = Promise.withResolvers<void>();
+  const env = setup({ beforePackages: () => packages.promise });
+  env.setDevices([{ serial: 'emu', label: 'Emulator', state: 'device' }]);
+  const hub = env.fixture('/projects/market');
+  try {
+    const state = await when(hub.model, state => state.loadingPackages);
+    expect(state.target).toBeNull();
+    expect(state.packageInventoryReady).toBe(false);
+    expect(canOpenDeepLinkOnDevice(state)).toBe(true);
+    expect(canOpenDeepLinkOnDevice(null)).toBe(false);
+    for (const patch of [
+      { project: null }, { projectLoading: true }, { selectedSerial: null }, { selectedSerial: 'phone' },
+      { devices: [{ serial: 'emu', label: 'Emulator', state: 'offline' }] },
+      { loadingDevices: true }, { saving: true }, { running: 'deep-link' }, { adbRecovery: 'reconnect-offline' },
+    ] satisfies Partial<HubState>[]) expect(canOpenDeepLinkOnDevice({ ...state, ...patch })).toBe(false);
+
+    const url = `demo:${'x'.repeat(4091)}`;
+    const before = env.requests.length;
+    await hub.model.openDeepLink(url);
+    await hub.model.openDeepLinkOnDevice(url);
+    expect(env.requests.slice(before)).toEqual([{ method: 'POST', path: '/deep-links/open-on-device', body: JSON.stringify({ serial: 'emu', url }) }]);
+    expect(env.persisted.size).toBe(0);
+    expect(env.toasts).toEqual([{ kind: 'success', message: 'Opened link on emu.' }]);
+    expect(hub.state().running).toBeNull();
+  } finally { packages.resolve(); }
+});
+
+test('device deep links use inventory selection instead of saved app and never retry or fall back', async () => {
+  const url = 'demo://private?token=secret';
+  const env = setup({ async deviceDeepLink() { throw new Error(`private service error: ${url}`); } });
+  env.persisted.set('target:market', market);
+  const hub = env.fixture('/projects/market');
+  await when(hub.model, state => state.targetAvailable);
+  await hub.model.selectDevice('emu');
+  let storageReads = 0;
+  env.beforeRead(async () => { storageReads++; });
+  const before = env.requests.length;
+  await hub.model.openDeepLinkOnDevice(url);
+  expect(storageReads).toBe(0);
+  await hub.model.openDeepLink(url);
+  await hub.model.openDeepLinkOnDevice('demo:' + 'x'.repeat(4092));
+  await hub.model.openDeepLinkOnDevice(' \ufeff ');
+  expect(env.requests.slice(before)).toEqual([
+    { method: 'POST', path: '/deep-links/open-on-device', body: JSON.stringify({ serial: 'emu', url }) },
+    { method: 'POST', path: '/deep-links/open', body: JSON.stringify({ ...market, url }) },
+  ]);
+  expect(env.toasts.map(toast => toast.kind)).toEqual(['error', 'success', 'error', 'error']);
+  expect(JSON.stringify(env.toasts)).not.toContain(url);
+  expect(JSON.stringify(env.toasts)).not.toContain('private service error');
+  expect(JSON.stringify(hub.state())).not.toContain(url);
+  expect(env.persisted.get('target:market')).toEqual(market);
+  expect(hub.state().target).toEqual(market);
+
+  env.setDevices([{ serial: 'emu', label: 'Emulator', state: 'offline' }, { serial: 'phone', label: 'Phone', state: 'device' }]);
+  await hub.model.refresh();
+  expect(canOpenDeepLinkOnDevice(hub.state())).toBe(false);
+  const afterRefresh = env.requests.length;
+  await hub.model.openDeepLinkOnDevice(url);
+  expect(env.requests).toHaveLength(afterRefresh);
+});
+
+test('device deep link dispatch is dropped when preflight changes to another worktree', async () => {
+  const env = setup();
+  env.persisted.set('target:market', market);
+  const hub = env.fixture('/projects/market');
+  await when(hub.model, state => state.targetAvailable);
+  const unsubscribe = hub.model.subscribe(state => {
+    if (state.running === 'deep-link-device') hub.switchTo('/worktrees/market-topic');
+  });
+  await hub.model.openDeepLinkOnDevice('demo:item');
+  unsubscribe();
+  expect(env.requests.filter(request => request.path.startsWith('/deep-links/'))).toEqual([]);
+  expect(env.toasts).toEqual([]);
+  await when(hub.model, state => state.targetAvailable);
+  expect(hub.state().running).toBeNull();
+});
+
+test('device deep link completion does not toast or clear a newer context’s busy state', async () => {
+  const first = Promise.withResolvers<void>(), second = Promise.withResolvers<void>();
+  const queue = [first, second];
+  const env = setup({ deviceDeepLink: () => queue.shift()!.promise });
+  env.persisted.set('target:market', market);
+  env.persisted.set('target:finance', finance);
+  const hub = env.fixture('/projects/market');
+  await when(hub.model, state => state.targetAvailable);
+  const pending = hub.model.openDeepLinkOnDevice('demo:first');
+  expect(hub.state().running).toBe('deep-link-device');
+  await hub.model.run('launch');
+  await hub.model.openDeepLink('demo:app');
+  await hub.model.openDeepLinkOnDevice('demo:duplicate');
+  expect(env.actions).toEqual([]);
+  expect(env.requests.filter(request => request.path.startsWith('/deep-links/')).map(request => request.path)).toEqual(['/deep-links/open-on-device']);
+  hub.switchTo('/projects/finance');
+  await when(hub.model, state => state.targetAvailable);
+  const next = hub.model.openDeepLinkOnDevice('demo:second');
+  first.resolve();
+  await pending;
+  expect(env.toasts).toEqual([]);
+  expect(hub.state().running).toBe('deep-link-device');
+  second.resolve();
+  await next;
+  expect(env.toasts).toEqual([{ kind: 'success', message: 'Opened link on emu.' }]);
+  expect(hub.state().running).toBeNull();
+});
+
+test('device deep link completion drops stale results after the inventory selection changes', async () => {
+  const response = Promise.withResolvers<void>();
+  const env = setup({ deviceDeepLink: () => response.promise });
+  env.persisted.set('target:market', market);
+  const hub = env.fixture('/projects/market');
+  await when(hub.model, state => state.targetAvailable);
+  const pending = hub.model.openDeepLinkOnDevice('demo:item');
+  env.persisted.set('target:market', finance);
+  env.emit(SELECTION_CHANGED);
+  await when(hub.model, state => state.targetAvailable && state.selectedSerial === 'emu');
+  env.persisted.set('target:market', market);
+  env.emit(SELECTION_CHANGED);
+  await when(hub.model, state => state.targetAvailable && state.selectedSerial === 'phone');
+  response.reject(new Error('private service error'));
+  await pending;
+  expect(env.toasts).toEqual([]);
+  expect(hub.state().running).toBeNull();
 });
 
 test('project apps events and explicit reload only reload configuration', async () => {

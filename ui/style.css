@@ -10,9 +10,6 @@ h1 { margin: 4px 0 0; font-size: 21px; line-height: 1.2; letter-spacing: -.025em
 h2 { margin: 0; font-size: 14px; font-weight: 650; }
 p { margin: 0; }
 .target { padding: 16px; border: 1px solid var(--oc-border); border-radius: 10px; background: var(--oc-elevated, var(--oc-bg)); }
-.target-logcat { flex: none; margin-left: auto; }
-.target-logcat button { border-color: color-mix(in srgb, var(--oc-primary) 35%, var(--oc-border)); background: color-mix(in srgb, var(--oc-primary) 8%, var(--oc-elevated)); color: var(--oc-primary-text); }
-.target-logcat button:hover { background: color-mix(in srgb, var(--oc-primary) 15%, var(--oc-elevated)); }
 .target-top { align-items: start; }
 .target-title { min-width: 0; }
 .target-package { margin-top: 8px; font-size: 15px; font-weight: 650; overflow-wrap: anywhere; }
@@ -23,9 +20,7 @@ p { margin: 0; }
 .availability.unavailable { color: var(--oc-warning-text); }
 .dot { width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
 .actions { display: flex; align-items: center; flex-wrap: wrap; gap: 7px; margin-top: 16px; }
-.control-label { margin-top: 16px; }
-.target .control-label + .actions { margin-top: 8px; }
-.app-data { margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--oc-border); }
+.app-data { margin-top: 0; padding-top: 6px; border-top: 1px solid var(--oc-border); }
 .data-action-buttons, .confirmation-buttons { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 8px; }
 .confirmation { margin-top: 10px; padding: 12px; border: 1px solid var(--oc-border); border-radius: 8px; background: var(--oc-bg); }
 .confirmation-hint { margin-top: 6px; color: var(--oc-muted); font-size: 12px; line-height: 1.4; }
@@ -36,7 +31,6 @@ p { margin: 0; }
 .section-heading { margin-bottom: 12px; }
 .section-heading p { margin-top: 4px; color: var(--oc-muted); font-size: 12px; line-height: 1.4; }
 .picker .section-heading { flex-wrap: wrap; }
-.picker-heading-actions { display: flex; flex-wrap: wrap; gap: 7px; }
 .recovery-confirmation { margin: 0 0 12px; }
 .picker-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px; }
 .picker-column { min-width: 0; padding: 12px; border: 1px solid var(--oc-border); border-radius: 9px; }
@@ -134,7 +128,6 @@ p { margin: 0; }
 .apk-progress { display: block; width: 100%; max-width: 320px; margin-top: 10px; accent-color: var(--oc-primary); }
 .device-tool-message { margin-top: 9px; color: var(--oc-success-text); font-size: 12px; overflow-wrap: anywhere; }
 .device-tool-message.error { color: var(--oc-error-text); }
-.deep-links-hint { margin-top: 4px; color: var(--oc-muted); font-size: 12px; }
 .deep-links-form { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
 .deep-links-field { flex: 1 1 180px; min-width: 0; }
 .deep-links-input, .popover-input { width: 100%; min-width: 0; height: 32px; padding: 0 9px; border: 1px solid var(--oc-border); border-radius: 6px; background: var(--oc-bg); color: var(--oc-fg); font: inherit; }
@@ -194,4 +187,55 @@ p { margin: 0; }
 @media (max-width: 400px) {
   .target .actions { gap: 4px; }
   .target .actions button { padding-inline: 5px; font-size: 11px; }
+}
+
+/* Main panel: the target and link form span the grid, while app and device tools
+   keep their own natural heights. The compact status surface is separate. */
+.panel-layout { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); align-items: start; gap: 12px; max-width: 760px; margin: 0 auto; }
+.panel-layout > * { min-width: 0; width: 100%; }
+.panel-layout > .picker, .panel-layout > .deep-links { grid-column: 1 / -1; margin-top: 0; }
+.panel-side { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
+.target-picker-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.picker { padding: 14px 16px; border: 1px solid var(--oc-border); border-radius: 10px; background: var(--oc-elevated, var(--oc-bg)); }
+.picker-summary { margin-top: 4px; color: var(--oc-muted); font-size: 12px; line-height: 1.4; overflow-wrap: anywhere; }
+.picker-refresh { flex: none; white-space: nowrap; }
+.picker-warning, .app-device-warning { margin-top: 10px; color: var(--oc-warning-text); font-size: 12px; line-height: 1.4; overflow-wrap: anywhere; }
+.app-device-warning { padding: 8px 10px; border-left: 3px solid var(--oc-warning-text); background: color-mix(in srgb, var(--oc-warning-text) 10%, transparent); font-weight: 650; }
+.connection-settings { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--oc-border); }
+.connection-settings summary, .picker-disclosure summary, .app-data summary {
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 650;
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+.picker-disclosure { margin-top: 10px; }
+.connection-body { display: flex; flex-direction: column; align-items: flex-start; gap: 10px; padding-top: 10px; }
+.connection-body .wifi, .connection-body .device-recovery { width: 100%; margin-bottom: 0; }
+.recovery-confirmation { margin: 10px 0 0; }
+.picker-content { margin-top: 10px; }
+.picker-hint { margin-bottom: 10px; color: var(--oc-muted); font-size: 12px; }
+.target .app-links { margin-top: 12px; }
+.device-tools-entry, .logcat-entry { min-width: 0; padding: 14px 16px; border: 1px solid var(--oc-border); border-radius: 10px; background: var(--oc-elevated, var(--oc-bg)); }
+.navigation-row { display: flex; align-items: center; justify-content: space-between; width: 100%; min-width: 0; gap: 10px; padding: 9px 0; border: 0; border-top: 1px solid var(--oc-border); background: transparent; color: var(--oc-fg); text-align: left; font: inherit; cursor: pointer; }
+.navigation-row:hover:not(:disabled) { color: var(--oc-primary-text); }
+.navigation-row:focus-visible { outline: 2px solid var(--oc-focus, var(--oc-primary)); outline-offset: 2px; }
+.navigation-row:disabled { opacity: .55; cursor: not-allowed; }
+.navigation-copy { min-width: 0; }
+.navigation-title, .navigation-hint { display: block; overflow-wrap: anywhere; }
+.navigation-title { font-size: 13px; font-weight: 650; }
+.navigation-hint { margin-top: 3px; color: var(--oc-muted); font-size: 11px; line-height: 1.4; }
+.navigation-arrow { flex: none; color: var(--oc-muted); }
+.device-tools-entry .navigation-row, .logcat-entry .navigation-row { padding: 0; border: 0; }
+.deep-links-form { display: block; }
+.deep-links-form .deep-links-field { width: 100%; }
+.deep-link-shared { margin-top: 8px; color: var(--oc-muted); font-size: 11px; overflow-wrap: anywhere; }
+.deep-link-actions { display: flex; flex-wrap: wrap; gap: 10px 16px; margin-top: 10px; }
+.deep-link-action { min-width: 0; display: flex; flex-direction: column; align-items: flex-start; gap: 4px; }
+.destination { color: var(--oc-muted); font-size: 11px; line-height: 1.4; overflow-wrap: anywhere; }
+.destination.mismatch { color: var(--oc-warning-text); font-weight: 650; }
+@media (max-width: 580px) {
+  .panel-layout { grid-template-columns: minmax(0, 1fr); }
+  .panel-layout > .picker, .panel-layout > .deep-links { grid-column: auto; }
+  .panel-side > * { width: 100%; }
 }

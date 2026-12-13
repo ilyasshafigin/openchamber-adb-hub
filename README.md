@@ -18,29 +18,28 @@ ADB commands run on the OpenChamber host, not on the device running the OpenCham
 
 ## Use ADB Hub
 
-- Open **ADB Hub**, select a device, and search third-party installed apps by package name. **Work Status → ADB** can switch between configured project apps on the selected device. Use the main panel to switch devices or choose a different installed app.
-- The selected device and app are saved in the current OpenChamber profile and shared by sessions and worktrees of the same registered project. A selection remains saved while its device is disconnected; actions are unavailable until that same target is available again. **Refresh** rescans connected devices and installed apps.
-- **Restart ADB server** beside **Refresh** is available even when no devices are listed. After confirmation, it runs `adb kill-server` and `adb start-server` on the OpenChamber host, then rescans. Restarting the server can interrupt Logcat and other ADB operations, including ones outside OpenChamber.
-- When an offline device is present, **Reconnect offline** appears above the device list. It runs `adb reconnect offline` for offline and unauthorized connections globally, not just one device, then rescans. An unauthorized device still requires authorization on the device. The saved selection is preserved; this does not guarantee reconnection, including for wireless devices.
+- Open **ADB Hub** to see the saved **Target**. Expand **Change** below **Connection settings** to choose a device and an installed app. **Refresh**, next to the **Target** heading, rescans connected devices and installed apps. It is always shown but can be temporarily disabled while work is in progress.
+- Choosing a device does not by itself change the saved app target. The app target changes only when you choose an installed app on the selected device. **Work Status → ADB** can also switch between configured project apps on the selected device.
+- The saved target is a device-and-app pair in the current OpenChamber profile, shared by sessions and worktrees of the same registered project. Choosing a device in the picker alone does not save it. The pair remains saved while its device is disconnected; app actions are unavailable until that same target is available again.
+- **Connection settings** contains **Restart ADB server**, **Reconnect offline**, and **Connect over Wi-Fi**. Restart ADB server is available even when no devices are listed. After confirmation, it runs `adb kill-server` and `adb start-server` on the OpenChamber host, then rescans. Restarting the server can interrupt Logcat and other ADB operations, including ones outside OpenChamber.
+- When an offline device is present, **Reconnect offline** appears in **Connection settings**. It runs `adb reconnect offline` for offline and unauthorized connections globally, not just one device, then rescans. An unauthorized device still requires authorization on the device. The saved selection is preserved; this does not guarantee reconnection, including for wireless devices.
 - The main panel shows the app version and version code. **App details** lists the minimum and target SDK levels and the activities, services, receivers, and providers reported by Android. Older devices may not return a component list. Android Simulator does not expose these app details over ADB.
-- **Clear data** and **Uninstall** are separate from the launch controls. Before confirming, check the package, device, and Android user. Clearing data removes that app's data for the selected user; uninstalling removes the app and its data for that user. If the Android user or ADB transport changes, or you restart the ADB server from ADB Hub, start the action again and review the target. Neither action changes the saved target, project configuration, or source of an active Logcat capture.
-- **Deep Links → Open in app** sends an HTTP(S) or custom-scheme link to the selected app. If that package cannot handle the link, ADB Hub reports a failure instead of opening another app. The link field is not saved.
+- In the **Clear data & uninstall** section, **Clear data** and **Uninstall** are separate from the launch controls. Before confirming, check the package, device, and Android user. Clearing data removes that app's data for the selected user; uninstalling removes the app and its data for that user. If the Android user or ADB transport changes, or you restart the ADB server from ADB Hub, start the action again and review the target. Neither action changes the saved target, project configuration, or source of an active Logcat capture.
+- **Deep Links → Open in app** sends an HTTP(S) or custom-scheme link to the saved app target, even if the selected device has changed. If that package cannot handle the link, ADB Hub reports a failure instead of opening another app. **Let Android choose** sends the link to the selected online device without requiring a saved app target; Android may open a matching app or show a chooser according to its own behavior. Neither action saves the link.
 
 ### Connect over Wi-Fi
 
-ADB Hub can pair and connect an Android device over Wi-Fi from the **Device** section of the main panel. Android Platform Tools (`adb`) still need to be installed on the OpenChamber host, but you do not need to run `adb` yourself or use a terminal or Android Studio.
+ADB Hub can pair and connect an Android device over Wi-Fi from **Connection settings**. Android Platform Tools (`adb`) still need to be installed on the OpenChamber host, but you do not need to run `adb` yourself or use a terminal or Android Studio.
 
 The phone must be reachable from the OpenChamber host. Being on the same network as a remote OpenChamber client is not enough if the phone cannot be reached from the host.
 
 For a new pairing on Android 11 or later:
 
 1. Enable **Wireless debugging** on the phone and choose **Pair device with pairing code**.
-2. In ADB Hub, select **Device → Connect over Wi-Fi**. Enter the pairing IP address and port shown by Android, along with the six-digit pairing code, then select **Pair with code**.
+2. In ADB Hub, open **Connection settings → Connect over Wi-Fi**. Enter the pairing IP address and port shown by Android, along with the six-digit pairing code, then select **Pair with code**.
 3. After pairing, ADB on the OpenChamber host may connect to the phone automatically. If it does not, follow the manual connection steps below.
 
 If the phone did not connect automatically after pairing, or was paired earlier but was not discovered, select **Connect by address**, enter the IP address and port from the main **Wireless debugging** screen, and select **Connect**. This connection port is different from the pairing port. ADB handles automatic discovery and connection; it can fail, for example if the network blocks mDNS. Pairing or connecting here does not guarantee automatic reconnection later.
-
-<a href="assets/adb-hub.png"><img src="assets/adb-hub.png" width="540" alt="ADB Hub panel showing app controls and the device and app lists"></a>
 
 ### Permissions
 
@@ -50,7 +49,7 @@ ADB Hub cannot read or manage app permissions on Android Simulator over ADB.
 
 ### Device tools
 
-Open **Device tools** for the selected device:
+Open **Device tools** for the selected online device. These tools use the selected device independently of the saved app target:
 
 - **Capture screenshot** previews the full device screen in the panel; **Clear** removes the preview. The panel does not offer saving or downloading the image. Protected Android content may appear blank. **Copy PNG** puts the latest capture on the macOS clipboard of the computer running the OpenChamber service. For copying, the service temporarily writes the PNG to disk and removes the temporary file after the copy attempt. This requires the `osascript` permission. Capture again if the image is no longer available to copy.
 - **Install APK** accepts one local `.apk` file up to 128 MiB. Check the device and Android user before installing. If Android reports that the same package is installed, choose **Replace installed app** to update it or **Cancel** to keep the existing version. Android Simulator keeps only one third-party app: installing another APK replaces the previous app without this confirmation, even if their application IDs differ. ADB Hub does not request downgrades or automatically grant permissions. Leaving the panel can stop an upload, but cannot undo an installation already sent to Android. If ADB Hub cannot confirm the result, check the device before trying again. Installing an APK does not change the selected app.

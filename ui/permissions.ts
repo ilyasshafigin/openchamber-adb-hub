@@ -78,7 +78,7 @@ export function createPermissionsView({ model, app, getState, getContext, isActi
   function permissionsPage(parent: HTMLElement, current: HubState): void {
     const page = element('section', 'permissions-page');
     const header = element('div', 'permissions-header');
-    mountBackButton(header, () => { onBack(); render(); app.querySelector<HTMLElement>('[data-focus-key="button:View"] button')?.focus({ preventScroll: true }); });
+    mountBackButton(header, () => { onBack(); render(); app.querySelector<HTMLElement>('[data-focus-key="button:Permissions"] button')?.focus({ preventScroll: true }); });
     header.append(element('h1', '', 'Permissions'));
     page.append(header);
     const target = permissionTarget;

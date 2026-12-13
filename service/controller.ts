@@ -291,14 +291,22 @@ export class Controller {
     const deviceSerial = serial(target.serial), pkg = packageName(target.packageName), url = deepLinkUrl(value);
     const file = await this.ready(deviceSerial);
     await this.requireInstalled(deviceSerial, pkg, file);
+    try { await this.startDeepLink(deviceSerial, file, url, ["-p", pkg]); }
+    catch { throw new SafeError("Could not open the link in the selected app. Check that the app supports this link and the device is connected."); }
+  }
+  async openDeepLinkOnDevice(value: unknown, link: unknown) {
+    const deviceSerial = serial(value), url = deepLinkUrl(link);
+    const file = await this.ready(deviceSerial);
+    try { await this.startDeepLink(deviceSerial, file, url, []); }
+    catch { throw new SafeError("Could not open the link on the selected device. Check that an app supports this link and the device is connected."); }
+  }
+  private async startDeepLink(deviceSerial: string, file: string, url: string, packageArgs: [] | ["-p", string]) {
     // ADB объединяет аргументы после shell: кавычки обязан обработать удалённый shell.
     const quotedUrl = `'${url.replaceAll("'", "'\\''")}'`;
-    try {
-      await this.commands.run([
-        "-s", deviceSerial, "shell", "am", "start", "-a", "android.intent.action.VIEW", "-c",
-        "android.intent.category.BROWSABLE", "-d", quotedUrl, "-p", pkg,
-      ], file);
-    } catch { throw new SafeError("Could not open the link in the selected app. Check that the app supports this link and the device is connected."); }
+    await this.commands.run([
+      "-s", deviceSerial, "shell", "am", "start", "-a", "android.intent.action.VIEW", "-c",
+      "android.intent.category.BROWSABLE", "-d", quotedUrl, ...packageArgs,
+    ], file);
   }
   async action(action: unknown, target: { serial: unknown; packageName: unknown }, input?: unknown) {
     const deviceSerial = serial(target.serial), pkg = packageName(target.packageName);

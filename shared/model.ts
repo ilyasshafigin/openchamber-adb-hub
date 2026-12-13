@@ -17,7 +17,7 @@ export interface HubState {
   loadingDevices: boolean;
   loadingPackages: boolean;
   saving: boolean;
-  running: Action | 'deep-link' | 'permission-settings' | 'permission-change' | null;
+  running: Action | 'deep-link' | 'deep-link-device' | 'permission-settings' | 'permission-change' | null;
   adbRecovery: AdbRecovery | null;
   notice: Notice | null;
   targetAvailable: boolean;
@@ -35,6 +35,15 @@ const record = (value: unknown): value is Record<string, unknown> => typeof valu
 const readTarget = (value: unknown): Target | null => record(value) && typeof value.serial === 'string' && typeof value.packageName === 'string'
   ? { serial: value.serial, packageName: value.packageName } : null;
 const online = (devices: Device[], serial: string | null) => devices.some(device => device.serial === serial && device.state === 'device');
+
+function deviceDeepLinkReady(state: HubState | null, running: null | 'deep-link-device'): boolean {
+  return !!state?.project && !state.projectLoading && !state.loadingDevices && !state.saving &&
+    state.running === running && !state.adbRecovery && !!state.selectedSerial && online(state.devices, state.selectedSerial);
+}
+
+export function canOpenDeepLinkOnDevice(state: HubState | null): boolean {
+  return deviceDeepLinkReady(state, null);
+}
 
 export class HubModel {
   private state = initialState();
@@ -54,6 +63,7 @@ export class HubModel {
   private successfulDiscovery = 0;
   private projectAppsRead = 0;
   private targetVersion = 0;
+  private deviceSelectionVersion = 0;
   private confirmations = new WeakMap<ActionConfirmation, { context: number; action: DestructiveAction; projectId: string; target: Target; snapshot: TransportSnapshot }>();
   private permissionSnapshots = new WeakMap<PermissionSnapshot, { context: number; targetVersion: number; projectId: string; target: Target; userId: number; changes: { name: string; change: PermissionChange }[] }>();
 
@@ -100,6 +110,7 @@ export class HubModel {
 
   private update(patch: Partial<HubState>): void {
     if ('target' in patch && !sameTarget(this.state.target, patch.target ?? null)) this.targetVersion++;
+    if ('selectedSerial' in patch && this.state.selectedSerial !== patch.selectedSerial) this.deviceSelectionVersion++;
     this.state = { ...this.state, ...patch };
     if (!this.state.projectLoading) {
       clearTimeout(this.projectTimer);
@@ -525,6 +536,30 @@ export class HubModel {
       }
     } finally {
       if (context === this.context) this.update({ running: null });
+    }
+  }
+
+  async openDeepLinkOnDevice(url: string): Promise<void> {
+    const serial = this.state.selectedSerial;
+    if (!canOpenDeepLinkOnDevice(this.state) || !serial) return;
+    if (!url.trim() || url.length > 4096) {
+      await this.notify({ kind: 'error', message: 'Enter a link of at most 4096 characters.' });
+      return;
+    }
+    const { context, deviceSelectionVersion } = this;
+    const ownsBusy = () => context === this.context && this.state.running === 'deep-link-device';
+    const current = () => ownsBusy() && deviceSelectionVersion === this.deviceSelectionVersion &&
+      deviceDeepLinkReady(this.state, 'deep-link-device');
+    this.update({ running: 'deep-link-device', notice: null });
+    try {
+      // State listeners can synchronously change context or start a refresh.
+      if (!current()) return;
+      await this.request({ method: 'POST', path: '/deep-links/open-on-device', body: JSON.stringify({ serial, url }) });
+      if (current()) await this.notify({ kind: 'success', message: `Opened link on ${serial}.` });
+    } catch {
+      if (current()) await this.notify({ kind: 'error', message: 'Could not open the link on the selected device. Check the link and device, then try again.' });
+    } finally {
+      if (ownsBusy()) this.update({ running: null });
     }
   }
 

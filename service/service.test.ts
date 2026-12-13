@@ -432,21 +432,21 @@ describe("HTTP service", () => {
   });
 });
 
+async function serveLinks(fake: FakeAdb, mode: "open" | "open-on-device" = "open") {
+  const service = createAdbHubServer({ token: "secret", executor: fake.executor, emit: async () => {} });
+  const port = await service.listen(); cleanups.push(service.close);
+  const endpoint = `http://127.0.0.1:${port}/deep-links/${mode}`;
+  return (body: unknown, authorized = true) => fetch(endpoint, {
+    method: "POST", headers: authorized ? { authorization: "Bearer secret" } : {}, body: JSON.stringify(body),
+  });
+}
+
 describe("Открытие Deep Links в выбранном приложении", () => {
   const preflight = [["devices", "-l"], ["-s", "SERIAL", "shell", "pm", "list", "packages", "-3"]];
   const launch = (quotedUrl: string) => [
     "-s", "SERIAL", "shell", "am", "start", "-a", "android.intent.action.VIEW", "-c",
     "android.intent.category.BROWSABLE", "-d", quotedUrl, "-p", "org.example",
   ];
-
-  async function serveLinks(fake: FakeAdb) {
-    const service = createAdbHubServer({ token: "secret", executor: fake.executor, emit: async () => {} });
-    const port = await service.listen(); cleanups.push(service.close);
-    const endpoint = `http://127.0.0.1:${port}/deep-links/open`;
-    return (body: unknown, authorized = true) => fetch(endpoint, {
-      method: "POST", headers: authorized ? { authorization: "Bearer secret" } : {}, body: JSON.stringify(body),
-    });
-  }
 
   test("передаёт исходный URL одним аргументом Android shell и ограничивает запуск выбранным пакетом", async () => {
     const fake = new FakeAdb(); const open = await serveLinks(fake);
@@ -515,6 +515,80 @@ describe("Открытие Deep Links в выбранном приложении
     expect((await opening).status).toBe(400);
     expect(fake.calls).toEqual([...preflight, launch(`'${url}'`)]);
     expect(fake.files).toEqual(["adb", "adb", "adb"]);
+  });
+});
+
+describe("Opening Deep Links on the selected device", () => {
+  const serial = "[::1]:5555";
+  const launch = (quotedUrl: string) => [
+    "-s", serial, "shell", "am", "start", "-a", "android.intent.action.VIEW", "-c",
+    "android.intent.category.BROWSABLE", "-d", quotedUrl,
+  ];
+
+  test("lets Android resolve the original link on exactly the requested serial without package inventory", async () => {
+    const fake = new FakeAdb(); fake.packages = "";
+    fake.devices += `${serial} device\n`;
+    const open = await serveLinks(fake, "open-on-device");
+    const url = "HTTPS://Example.test:443/Original?one=rock&two=it's#frag";
+    expect((await open({ serial, url }, false)).status).toBe(401);
+    expect(fake.calls).toEqual([]);
+    for (const [link, quoted] of [
+      [url, "'HTTPS://Example.test:443/Original?one=rock&two=it'\\''s#frag'"],
+      [`demo:${"x".repeat(4091)}`, `'demo:${"x".repeat(4091)}'`],
+    ]) {
+      const response = await open({ serial, url: link });
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({ ok: true });
+      expect(fake.calls.splice(0)).toEqual([["devices", "-l"], launch(quoted!)]);
+    }
+  });
+
+  test("rejects stray fields, unsafe links and serials, and never launches on an offline or missing device", async () => {
+    const fake = new FakeAdb(); const open = await serveLinks(fake, "open-on-device");
+    const url = "demo:item";
+    for (const body of [
+      null, [], {}, { serial }, { url }, { serial, link: url }, { serial, url, extra: true },
+      { serial, url, packageName: target.packageName }, { serial: "SERIAL;id", url }, { serial, url: 4 },
+      { serial, url: "InTeNt://private" }, { serial, url: "demo:a b" }, { serial, url: `demo:${"x".repeat(4092)}` },
+    ]) {
+      const response = await open(body);
+      expect(response.status).toBe(400);
+      expect(await response.text()).not.toContain("private");
+    }
+    expect(fake.calls).toEqual([]);
+    for (const offline of ["OTHER", "MISSING"]) {
+      const response = await open({ serial: offline, url });
+      expect(response.status).toBe(400);
+      expect(await response.json()).toEqual({ message: "Device is not ready." });
+      expect(fake.calls.splice(0)).toEqual([["devices", "-l"]]);
+    }
+  });
+
+  test("does not retry Android errors or retry with a different executable when pinned ADB disappears", async () => {
+    const fake = new FakeAdb(); fake.devices += `${serial} device\n`;
+    fake.hold = args => args.includes("start");
+    const open = await serveLinks(fake, "open-on-device");
+    const url = "demo://links/item?private=1";
+    const opening = open({ serial, url });
+    const start = await eventually(() => fake.held[0], Boolean);
+    start!.close(`Error: PRIVATE Android details { dat=${url} }\n`);
+    const response = await opening;
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({ message: "Could not open the link on the selected device. Check that an app supports this link and the device is connected." });
+    const expected = [["devices", "-l"], launch(`'${url}'`)];
+    expect(fake.calls.splice(0)).toEqual(expected);
+    expect(fake.files.splice(0)).toEqual(["adb", "adb"]);
+
+    fake.hold = args => args[0] === "devices";
+    const reopening = open({ serial, url });
+    const listing = await eventually(() => fake.held[1], Boolean);
+    fake.missingFiles.add("adb");
+    listing!.close(fake.devices);
+    const missing = await reopening;
+    expect(missing.status).toBe(400);
+    expect(await missing.text()).not.toContain("PRIVATE");
+    expect(fake.calls).toEqual(expected);
+    expect(fake.files).toEqual(["adb", "adb"]);
   });
 });
 
