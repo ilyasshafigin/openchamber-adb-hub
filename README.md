@@ -83,7 +83,7 @@ Open **Logcat** in the ADB Hub panel and select **Start**. A capture stays pinne
 
 [Android Simulator](https://github.com/yschimke/android-simulator) sessions started with `--adb` on the OpenChamber host appear as **Android Simulator** in the device list. Logcat needs Simulator 0.42.0 or later and follows the app's current simulator process only. If an APK install or another operation replaces that process, select **Stop**, then **Start** to capture from the new process.
 
-Logcat keeps a bounded buffer in memory. **More → Clear buffer** clears that buffer, not the device's Logcat buffer. The capture filters by app process, not by Android user; it may include entries from the same package in both personal and work profiles. Logs may contain sensitive information; take care before copying or sharing them. Favorites set in ADB Hub stay in the local OpenChamber profile; favorites from the standalone Logcat are not imported.
+Logcat keeps a bounded buffer in memory. **Clear buffer** clears that buffer, not the device's Logcat buffer. The capture filters by app process, not by Android user; it may include entries from the same package in both personal and work profiles. Logs may contain sensitive information; take care before copying or sharing them. Choose a saved query from **Favorite filters** or use the star next to **Filter logs** to save the current query. Favorites stay in the local OpenChamber profile; favorites from the standalone Logcat are not imported.
 
 <a href="assets/logcat.png"><img src="assets/logcat.png" width="680" alt="ADB Hub Logcat capturing entries filtered by the Choreographer tag"></a>
 

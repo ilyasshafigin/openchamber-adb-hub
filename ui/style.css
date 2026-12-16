@@ -138,7 +138,7 @@ p { margin: 0; }
 .popover-input { display: block; margin-top: 5px; }
 .popover-message { margin-top: 6px; color: var(--oc-error-text); font-size: 12px; overflow-wrap: anywhere; }
 .popover-actions { display: flex; gap: 7px; margin-top: 12px; }
-.logcat { display: flex; flex-direction: column; height: 100dvh; min-width: 0; overflow: hidden; }
+.logcat { display: flex; flex-direction: column; container-type: inline-size; height: 100dvh; min-width: 0; overflow: hidden; }
 .logcat-header { flex: none; padding: 16px 16px 8px; border-bottom: 1px solid var(--oc-border); }
 .logcat-title { display: flex; align-items: center; gap: 8px; }
 .logcat-title h1 { margin: 0; font-size: 16px; }
@@ -149,10 +149,12 @@ p { margin: 0; }
 .logcat-mismatch { flex: 1 1 100%; color: var(--oc-warning-text); overflow-wrap: anywhere; }
 .logcat-next-target { flex: 1 1 100%; color: var(--oc-muted); overflow-wrap: anywhere; }
 .logcat-actions { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 8px; }
+.logcat-action-group { display: flex; flex: 0 0 auto; flex-wrap: wrap; max-width: 100%; gap: 5px; }
+.logcat-log-actions { margin-left: auto; }
 .logcat-message { color: var(--oc-muted); font-size: 11px; line-height: 1.4; overflow-wrap: anywhere; }
 .logcat-message:not(:empty) { margin-top: 6px; }
 .logcat-message.error { color: var(--oc-error-text); }
-.logcat-filter { display: flex; align-items: start; gap: 6px; padding: 8px 12px 4px; }
+.logcat-filter { display: flex; align-items: start; flex-wrap: wrap; gap: 6px; padding: 8px 12px 4px; }
 .logcat-filter-wrap { position: relative; flex: 1; min-width: 0; }
 .logcat-input, .logcat-select, .logcat-favorite { min-width: 0; height: 32px; border: 1px solid var(--oc-border); border-radius: 6px; background: var(--oc-bg); color: var(--oc-fg); font: inherit; }
 .logcat-input { width: 100%; padding: 0 9px; }
@@ -162,14 +164,14 @@ p { margin: 0; }
 .logcat-suggestions[hidden] { display: none; }
 .logcat-suggestion { padding: 6px 8px; border-radius: 4px; overflow-wrap: anywhere; font-size: 12px; cursor: pointer; }
 .logcat-suggestion:hover, .logcat-suggestion[aria-selected="true"] { background: var(--oc-hover); }
-.logcat-tools { position: relative; flex: none; }
-.logcat-tools summary { display: grid; place-items: center; height: 32px; padding: 0 10px; border: 1px solid var(--oc-border); border-radius: 6px; list-style: none; cursor: pointer; font-size: 12px; }
-.logcat-tools summary::-webkit-details-marker { display: none; }
-.logcat-tool-body { position: absolute; z-index: 4; top: 36px; right: 0; display: flex; flex-wrap: wrap; gap: 6px; width: min(300px, calc(100vw - 24px)); padding: 10px; border: 1px solid var(--oc-border); border-radius: 8px; background: var(--oc-elevated); box-shadow: 0 8px 24px #0003; }
-.logcat-secondary { display: flex; flex-wrap: wrap; flex: 1 1 100%; gap: 5px; }
+.logcat-favorite-tools { display: flex; flex: 0 1 200px; min-width: 0; max-width: 100%; gap: 6px; }
 .logcat-select { flex: 1; width: 0; padding: 0 7px; }
 .logcat-favorite { flex: none; width: 32px; cursor: pointer; }
-.logcat-hint { flex: 1 1 100%; color: var(--oc-muted); font-size: 11px; line-height: 1.4; }
+.logcat-hint { flex: 1 1 100%; margin: 0; color: var(--oc-muted); font-size: 11px; line-height: 1.4; }
+@container (max-width: 480px) {
+  .logcat-filter-wrap { flex-basis: 100%; }
+  .logcat-favorite-tools { flex: 1 1 100%; }
+}
 .logcat-counts { flex: none; padding: 0 12px 5px; color: var(--oc-muted); font-size: 11px; line-height: 1.4; }
 .logcat-entries { flex: 1; min-height: 0; min-width: 0; overflow: auto; padding: 2px 12px 12px; font: 12px/1.55 var(--oc-mono, monospace); user-select: text; }
 .logcat-empty { max-width: 440px; padding: 20px 0; color: var(--oc-muted); font: 12px/1.5 var(--oc-font, sans-serif); }

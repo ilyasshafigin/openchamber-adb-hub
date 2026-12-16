@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.7.1]
+
+### Changed
+
+- Remove **More** from **Logcat**. Favorite filters are always visible and move below the search field on narrow panels. **Start** and **Stop** stay on the left; scrolling, clearing, and copying controls are grouped on the right and wrap below when needed.
+
 ## [0.7.0]
 
 ### Added

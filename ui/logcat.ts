@@ -20,7 +20,6 @@ export class LogcatView {
   private readonly favorites = document.createElement('select');
   private readonly favoriteButton = document.createElement('button');
   private readonly controls = document.createElement('div');
-  private readonly secondary = document.createElement('div');
   private unsubscribe: (() => void) | null = null;
   private alive = true;
   private busy = false;
@@ -67,17 +66,13 @@ export class LogcatView {
     this.suggestions.id = 'logcat-suggestions'; this.suggestions.className = 'logcat-suggestions';
     this.suggestions.setAttribute('role', 'listbox'); this.suggestions.setAttribute('aria-label', 'Filter suggestions');
     this.suggestions.hidden = true; filterWrap.append(this.filter, this.suggestions);
-    const tools = document.createElement('details'); tools.className = 'logcat-tools';
-    const summary = document.createElement('summary'); summary.textContent = 'More';
-    const toolBody = document.createElement('div'); toolBody.className = 'logcat-tool-body';
-    this.secondary.className = 'logcat-secondary';
+    const favoriteTools = document.createElement('div'); favoriteTools.className = 'logcat-favorite-tools';
     this.favorites.setAttribute('aria-label', 'Favorite filters'); this.favorites.className = 'logcat-select';
     this.favoriteButton.type = 'button'; this.favoriteButton.className = 'logcat-favorite';
-    toolBody.append(this.secondary, this.favorites, this.favoriteButton);
+    favoriteTools.append(this.favorites, this.favoriteButton);
     const hint = document.createElement('p'); hint.className = 'logcat-hint';
     hint.textContent = 'Try tag:, -message:, process:, level: or is:. Combine with & or |.';
-    toolBody.append(hint); tools.append(summary, toolBody);
-    filterArea.append(filterWrap, tools);
+    filterArea.append(filterWrap, favoriteTools, hint);
     this.counts.className = 'logcat-counts';
     this.logs.className = 'logcat-entries'; this.logs.tabIndex = 0; this.logs.setAttribute('aria-label', 'Logcat entries');
     this.root.append(this.header, filterArea, this.counts, this.logs);
@@ -210,11 +205,17 @@ export class LogcatView {
     }, this.busy || !state);
     const copy = this.makeButton('Copy selection', () => void this.copySelection());
     copy.addEventListener('mousedown', (event) => event.preventDefault());
-    this.controls.replaceChildren(start, stop);
-    if (!state && this.error) this.controls.append(this.makeButton('Retry', () => void this.sync(), this.busy));
-    this.secondary.replaceChildren(pause, clear, copy);
+    const captureActions = document.createElement('div'); captureActions.className = 'logcat-action-group';
+    captureActions.append(start, stop);
+    if (!state && this.error) captureActions.append(this.makeButton('Retry', () => void this.sync(), this.busy));
+    const logActions = document.createElement('div'); logActions.className = 'logcat-action-group logcat-log-actions';
+    logActions.append(pause, clear, copy);
+    this.controls.replaceChildren(captureActions, logActions);
     if (focused) {
-      const wrapper = [...Array.from(this.controls.children), ...Array.from(this.secondary.children)].find((node) => (node as HTMLElement).dataset.logcatControl === focused);
+      const focusLabel = focused === 'Pause scrolling' || focused === 'Resume scrolling'
+        ? (this.paused ? 'Resume scrolling' : 'Pause scrolling')
+        : focused;
+      const wrapper = Array.from(this.controls.querySelectorAll<HTMLElement>('[data-logcat-control]')).find((node) => node.dataset.logcatControl === focusLabel);
       const button = wrapper?.querySelector('button');
       if (button && !button.disabled) button.focus({ preventScroll: true });
     }
