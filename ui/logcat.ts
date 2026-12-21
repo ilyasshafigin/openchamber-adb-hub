@@ -53,12 +53,14 @@ export class LogcatView {
     this.header.className = 'logcat-header';
     const title = document.createElement('div');
     title.className = 'logcat-title';
-    mountBackButton(title, back);
+    const titleGroup = document.createElement('div');
+    titleGroup.className = 'logcat-title-group';
+    mountBackButton(titleGroup, back);
     const heading = document.createElement('h1'); heading.textContent = 'Logcat';
-    title.append(heading);
+    titleGroup.append(heading);
     this.source.className = 'logcat-source';
     const mode = document.createElement('fieldset'); mode.className = 'logcat-mode';
-    const modeLabel = document.createElement('legend'); modeLabel.textContent = 'Capture';
+    mode.setAttribute('aria-label', 'Capture');
     const choices = document.createElement('div'); choices.className = 'logcat-mode-choices';
     this.deviceModeLabel.textContent = 'Device logs';
     const appModeLabel = document.createElement('span'); appModeLabel.textContent = 'Selected app';
@@ -73,10 +75,11 @@ export class LogcatView {
       });
       option.append(input, text); choices.append(option);
     }
-    mode.append(modeLabel, choices);
+    mode.append(choices);
+    title.append(titleGroup, mode);
     this.controls.className = 'logcat-actions';
     this.message.className = 'logcat-message'; this.message.setAttribute('role', 'status');
-    this.header.append(title, mode, this.source, this.controls, this.message);
+    this.header.append(title, this.source, this.controls, this.message);
 
     const filterArea = document.createElement('div'); filterArea.className = 'logcat-filter';
     const filterWrap = document.createElement('div'); filterWrap.className = 'logcat-filter-wrap';
@@ -204,7 +207,7 @@ export class LogcatView {
     this.deviceMode.disabled = current.projectLoading || !!active || this.busy;
     this.appMode.disabled = current.projectLoading || !!active || this.busy || !current.target;
     const appValid = !!current.project && !current.projectLoading && !!current.target && current.targetAvailable && !current.loadingDevices && !current.loadingPackages && !current.saving;
-    const deviceValid = !current.projectLoading && !current.loadingDevices && !current.adbRecovery && !!current.selectedSerial && selectedDevice?.state === 'device';
+    const deviceValid = !current.projectLoading && !current.loadingDevices && !current.saving && !current.adbRecovery && !!current.selectedSerial && selectedDevice?.state === 'device';
     const valid = mode === 'app' ? appValid : deviceValid;
     const sourceName = state?.sourceKind === 'app' ? state.packageName : state?.sourceKind === 'simulator' ? 'Simulator logs' : state?.sourceKind === 'device' ? 'Device logs' : null;
     const source = state?.serial && sourceName ? `${sourceName} · ${state.serial}` : 'No capture source';
@@ -238,7 +241,7 @@ export class LogcatView {
         this.captureMode = mode;
         void this.sync('start', { serial: now.target.serial, packageName: now.target.packageName, mode: 'app' });
       } else {
-        if (now.projectLoading || now.loadingDevices || now.adbRecovery || !now.selectedSerial || !now.devices.some(device => device.serial === now.selectedSerial && device.state === 'device')) return;
+        if (now.projectLoading || now.loadingDevices || now.saving || now.adbRecovery || !now.selectedSerial || !now.devices.some(device => device.serial === now.selectedSerial && device.state === 'device')) return;
         this.captureMode = mode;
         void this.sync('start', { serial: now.selectedSerial, mode: 'device' });
       }

@@ -24,7 +24,7 @@ let directory: string | null | undefined;
 let projectId: string | null = null;
 let contextVersion = 0;
 let confirmedProjectId: string | null = null;
-let mode: 'target' | 'logcat' | 'permissions' | 'device-tools' | 'app-details' = 'target';
+let mode: 'target' | 'logcat' | 'permissions' | 'device-tools' | 'app-details' | 'deep-links' = 'target';
 let logcat: LogcatView | null = null;
 let deviceTools: DeviceToolsView | null = null;
 let deviceStorage = false;
@@ -38,8 +38,7 @@ let childInitialized = false;
 let deepLinkDraft = '';
 let pickerOpen: boolean | null = null;
 let pickerVersion = 0;
-let connectionOpen = false;
-let appDataOpen = false;
+let lastSettledOnline: boolean | null = null;
 let activePopover: { id: string; anchor: HTMLElement; applicationId: string; directory: string; version: number } | null = null;
 let deferredRender = false;
 let childDirectory: string | null = null;
@@ -112,20 +111,21 @@ function closeDeviceTools(): void {
   if (mode === 'device-tools') mode = 'target';
 }
 
-function openDeviceTools(): void {
+function openDeviceTools(tool: 'screenshot' | 'install'): void {
   const current = state;
   const serial = current?.selectedSerial;
-  if (!current?.project || current.projectLoading || !serial || current.loadingDevices || current.adbRecovery || !current.devices.some((item) => item.serial === serial && item.state === 'device')) return;
+  if (!current?.project || current.projectLoading || !serial || current.loadingDevices || current.saving || current.adbRecovery || !current.devices.some((item) => item.serial === serial && item.state === 'device')) return;
   resetConfirmation();
   const version = contextVersion;
   const project = current.project.id;
   const device = current.devices.find((item) => item.serial === serial);
   mode = 'device-tools';
   deviceTools = new DeviceToolsView(host, serial, device?.label || serial, () => mode === 'device-tools' && contextVersion === version && state?.project?.id === project && state.selectedSerial === serial && !!state.devices.find((item) => item.serial === serial && item.state === 'device'), () => state?.devices.some((item) => item.serial === serial && item.simulator === true) === true, () => {
-    closeDeviceTools(); render(); app.querySelector<HTMLElement>('[data-focus-key="button:Device tools"] button')?.focus({ preventScroll: true });
-  });
+    closeDeviceTools(); render(); app.querySelector<HTMLElement>(`[data-focus-key="button:${tool === 'screenshot' ? 'Screenshot' : 'Install APK'}"] button`)?.focus({ preventScroll: true });
+  }, tool);
   render();
   app.querySelector<HTMLElement>('[data-tool-focus="Back to target"]')?.focus({ preventScroll: true });
+  if (tool === 'screenshot') deviceTools.startCapture();
 }
 
 function retirePopover(): void {
@@ -200,7 +200,7 @@ function setDirectory(value: string | null): void {
   rawDirectory = value;
   const next = value ? value.replace(/\\/g, '/').replace(/\/+$/, '') || '/' : null;
   if (directory !== undefined && directory !== next) {
-    pickerOpen = null; pickerVersion++; connectionOpen = false; appDataOpen = false;
+    pickerOpen = null; pickerVersion++; lastSettledOnline = null;
     adbConnection.closeWifi();
     clearAppDetails();
     closePermissions();
@@ -277,7 +277,6 @@ function option(parent: HTMLElement, title: string, detail: string, selected: bo
   content.append(element('span', 'option-title', title));
   if (detail) content.append(element('span', 'option-detail', detail));
   item.append(content);
-  if (selected) item.append(element('span', 'check', '✓'));
   item.addEventListener('click', onClick);
   parent.append(item);
 }
@@ -302,50 +301,41 @@ function picker(parent: HTMLElement, current: HubState): void {
   const wrapper = element('section', 'picker');
   wrapper.setAttribute('aria-label', 'Choose target');
   const recoveryBusy = !!current.adbRecovery;
-  const isPickerOpen = pickerOpen ?? !current.target;
+  const isPickerOpen = adbConnection.hasActiveFlow() || (pickerOpen ?? (!current.projectLoading && !current.loadingDevices && (!current.target || !current.devices.some((device) => device.state === 'device'))));
   const heading = element('div', 'target-picker-heading');
-  heading.append(element('h2', '', 'Target'));
   const savedDevice = current.devices.find((device) => device.serial === current.target?.serial);
   const savedName = current.target ? deviceIdentity(savedDevice?.label, current.target.serial) : '';
+  const projectApp = current.projectApps.find((item) => item.applicationId === current.target?.packageName);
+  const toggle = element('button', 'picker-toggle');
+  toggle.type = 'button';
+  toggle.dataset.focusKey = 'change-target';
+  toggle.setAttribute('aria-expanded', String(isPickerOpen));
+  toggle.setAttribute('aria-controls', 'target-picker-content');
+  const selectedDevice = current.devices.find((device) => device.serial === current.selectedSerial);
+  const title = current.target ? `${projectApp?.label || current.target.packageName} · ${savedName}` : current.projectLoading ? 'Loading project…' : current.selectedSerial ? `${deviceIdentity(selectedDevice?.label, current.selectedSerial)} · Choose an app` : 'Choose a device and an app';
+  toggle.append(element('span', 'picker-toggle-label', title), element('span', 'picker-chevron', isPickerOpen ? '▴' : '▾'));
+  toggle.addEventListener('click', () => {
+    if (isPickerOpen && adbConnection.hasActiveFlow()) return;
+    pickerOpen = !isPickerOpen; pickerVersion++; render();
+  });
   const refresh = element('div', 'picker-refresh');
   adbConnection.mountRefresh(refresh, current);
-  heading.append(refresh);
+  heading.append(toggle, refresh);
   wrapper.append(heading);
-  wrapper.append(element('p', 'picker-summary', current.target ? `${savedName} / ${current.target.packageName}` : current.projectLoading ? 'Loading project…' : 'Choose a device and an app.'));
+  if (current.target) {
+    const checking = current.loadingDevices || current.loadingPackages;
+    const version = appDetails && appDetailsKey === currentDetailsKey(current) ? ` · Version ${appDetails.versionName ?? 'unknown'} · code ${appDetails.versionCode ?? 'unknown'}` : '';
+    wrapper.append(element('p', 'picker-summary', `${current.target.packageName} · ${checking ? 'Checking…' : current.targetAvailable ? 'Available' : 'Unavailable'}${version}`));
+  }
   if (current.target && current.selectedSerial && current.target.serial !== current.selectedSerial) {
     wrapper.append(element('p', 'picker-warning', 'Selected device changed; the app target has not changed. Choose an app to change it.'));
   }
   if (current.target && !current.targetAvailable && !current.loadingDevices && !current.loadingPackages) {
     wrapper.append(element('p', 'picker-warning', 'Target unavailable. Reconnect the device and refresh, or choose another target.'));
   }
-  const settings = element('details', 'connection-settings');
-  settings.open = connectionOpen || adbConnection.hasActiveFlow();
-  const settingsSummary = element('summary', '', 'Connection settings');
-  settingsSummary.dataset.focusKey = 'connection-settings';
-  settingsSummary.addEventListener('click', (event) => {
-    event.preventDefault();
-    if (settings.open && adbConnection.hasActiveFlow()) return;
-    connectionOpen = !settings.open; render();
-  });
-  settings.append(settingsSummary);
-  const connection = element('div', 'connection-body');
-  adbConnection.mountRestart(connection, current);
-  adbConnection.mountDeviceControls(connection, current);
-  adbConnection.mountConfirmation(wrapper, current);
-  settings.append(connection);
-  wrapper.append(settings);
-  const disclosure = element('details', 'picker-disclosure');
-  disclosure.open = isPickerOpen;
-  const changeSummary = element('summary', '', 'Change');
-  changeSummary.dataset.focusKey = 'change-target';
-  changeSummary.addEventListener('click', (event) => {
-    event.preventDefault();
-    pickerOpen = !isPickerOpen; pickerVersion++; render();
-  });
-  disclosure.append(changeSummary);
   const content = element('div', 'picker-content');
   content.id = 'target-picker-content';
-  if (!isPickerOpen) { disclosure.append(content); wrapper.append(disclosure); parent.append(wrapper); return; }
+  if (!isPickerOpen) { content.hidden = true; wrapper.append(content); parent.append(wrapper); return; }
   content.append(element('p', 'picker-hint', 'Choose a device, then an installed app.'));
   const grid = element('div', 'picker-grid');
   const devices = element('section', 'picker-column');
@@ -365,19 +355,24 @@ function picker(parent: HTMLElement, current: HubState): void {
   else for (const device of filteredDevices) {
     const ready = device.state === 'device';
     const detail = `${device.serial}${ready ? '' : ` · ${device.state}`}`;
-    option(deviceList, device.label || device.serial, detail, current.selectedSerial === device.serial, !ready || current.saving || !!current.running || recoveryBusy, () => {
+    option(deviceList, device.label || device.serial, detail, current.selectedSerial === device.serial, !ready || current.saving || !!current.running || recoveryBusy || adbConnection.blocksOtherActions(), () => {
+      if (state?.selectedSerial === device.serial) return;
       packageQuery = '';
       pickerOpen = true; pickerVersion++;
       invoke(() => model.selectDevice(device.serial));
     });
   }
   devices.append(deviceList);
+  const connection = element('div', 'connection-body');
+  adbConnection.mountDeviceControls(connection, current);
+  adbConnection.mountRestart(connection, current);
+  adbConnection.mountConfirmation(connection, current);
+  devices.append(connection);
   const packages = element('section', 'picker-column');
   packages.append(element('span', 'section-label', 'Installed app'));
   search(packages, 'package');
   const packageList = element('div', 'options');
   const packageFilter = packageQuery.trim().toLocaleLowerCase();
-  const selectedDevice = current.devices.find((device) => device.serial === current.selectedSerial);
   const deviceReady = !!current.selectedSerial && selectedDevice?.state === 'device';
   const inventoryReady = deviceReady && current.packageInventoryReady && !current.loadingDevices && !current.loadingPackages;
   const installed = new Set(current.packages);
@@ -401,7 +396,7 @@ function picker(parent: HTMLElement, current: HubState): void {
       if (version !== contextVersion || selectionVersion !== pickerVersion || surface !== 'panel' || mode !== 'target' || state?.project?.id !== project || state.selectedSerial !== serial || state.target?.serial !== serial || state.target.packageName !== name) return;
       const focused = document.activeElement;
       const restoreFocus = focused === document.body || focused === null || !!(focused instanceof Element && focused.closest('.picker'));
-      pickerOpen = false; pickerVersion++;
+      pickerOpen = adbConnection.hasActiveFlow(); pickerVersion++;
       render();
       if (restoreFocus) app.querySelector<HTMLElement>('[data-focus-key="change-target"]')?.focus({ preventScroll: true });
     });
@@ -413,7 +408,7 @@ function picker(parent: HTMLElement, current: HubState): void {
       const status = available ? '' : inventoryReady ? 'Not installed' : !current.selectedSerial ? 'Choose a device' : current.loadingDevices || current.loadingPackages ? 'Checking…' : 'Availability unknown';
       const detail = `${app.applicationId}${status ? ` · ${status}` : ''}`;
       const selected = current.target?.serial === current.selectedSerial && current.target.packageName === app.applicationId;
-      option(packageList, app.label, detail, selected, !available || current.saving || !!current.running || recoveryBusy, () => selectPackage(app.applicationId));
+      option(packageList, app.label, detail, selected, !available || current.saving || !!current.running || recoveryBusy || adbConnection.blocksOtherActions(), () => selectPackage(app.applicationId));
     }
   }
   if (inventoryReady && filteredPackages.length) {
@@ -421,13 +416,13 @@ function picker(parent: HTMLElement, current: HubState): void {
     for (const name of filteredPackages) {
       const selected = current.target?.serial === current.selectedSerial && current.target.packageName === name;
       const row = element('div', 'installed-row');
-      option(row, name, '', selected, current.saving || !!current.running || recoveryBusy, () => selectPackage(name));
+      option(row, name, '', selected, current.saving || !!current.running || recoveryBusy || adbConnection.blocksOtherActions(), () => selectPackage(name));
       const add = element('button', 'add-project', 'Add');
       add.type = 'button'; add.setAttribute('aria-label', `Add ${name} to project`);
       add.title = popoversAvailable ? 'Add to project' : 'Add to project is unavailable on this host';
       add.dataset.addApp = name;
       add.dataset.focusKey = `add:${name}`;
-      add.disabled = !popoversAvailable || !rawDirectory || !current.project || current.projectLoading || recoveryBusy;
+      add.disabled = !popoversAvailable || !rawDirectory || !current.project || current.projectLoading || recoveryBusy || adbConnection.blocksOtherActions();
       add.addEventListener('click', () => openAddPopover(add, name));
       row.append(add); packageList.append(row);
     }
@@ -441,15 +436,24 @@ function picker(parent: HTMLElement, current: HubState): void {
     else empty(packageList, 'No apps match your search.');
   }
   packages.append(packageList);
+  if (current.target && current.target.serial === current.selectedSerial) {
+    const clearSelection = element('div', 'clear-app-selection');
+    button(clearSelection, 'Clear app selection', () => {
+      pickerOpen = true;
+      app.querySelector<HTMLInputElement>('[data-search="package"] input')?.focus({ preventScroll: true });
+      invoke(() => model.clearAppSelection());
+    }, !current.project || current.projectLoading || current.saving || !!current.running || recoveryBusy || adbConnection.blocksOtherActions() || preparing || !!confirmation);
+    packages.append(clearSelection);
+  }
   grid.append(devices, packages);
   content.append(grid);
-  disclosure.append(content);
-  wrapper.append(disclosure);
+  wrapper.append(content);
   parent.append(wrapper);
 }
 
 function deviceIdentity(label: string | undefined, serial: string): string {
-  return label && label !== serial ? `${label} · ${serial}` : serial;
+  if (!label || label === serial) return serial;
+  return label.endsWith(` (${serial})`) ? label : `${label} · ${serial}`;
 }
 
 const quickActions: { action: Action; label: string }[] = [{ action: 'launch', label: 'Launch' }, { action: 'stop', label: 'Force stop' }, { action: 'restart', label: 'Restart' }];
@@ -476,48 +480,26 @@ const statusTargetView = createStatusTarget({
 function target(parent: HTMLElement, current: HubState): void {
   const card = element('section', 'target');
   card.append(element('div', 'section-label', 'Current app'));
-  const top = element('div', 'target-top');
-  const text = element('div', 'target-title');
-  text.append(element('div', 'target-package', current.target?.packageName ?? (current.projectLoading ? 'Loading project…' : 'No target selected')));
-  if (current.target && appDetails && appDetailsKey === currentDetailsKey(current)) {
-    text.append(element('div', 'target-version', `Version ${appDetails.versionName ?? 'unknown'} · code ${appDetails.versionCode ?? 'unknown'}`));
-  }
   const targetDevice = current.devices.find((device) => device.serial === current.target?.serial);
-  if (!current.target) text.append(element('div', 'target-device', current.project ? 'Choose a device and an app to get started.' : 'Open a project to get started.'));
-  top.append(text);
   const checking = current.loadingDevices || current.loadingPackages;
-  if (current.target) {
-    const availability = element('span', `availability ${checking ? '' : current.targetAvailable ? 'available' : 'unavailable'}`);
-    availability.append(element('span', 'dot'), document.createTextNode(checking ? 'Checking…' : current.targetAvailable ? 'Available' : 'Unavailable'));
-    top.append(availability);
-  }
-  card.append(top);
   parent.append(card);
   if (!current.target) {
     if (current.saving) card.append(element('p', 'action-hint', 'Saving target…'));
+    else card.append(element('p', 'action-hint', current.project ? 'Choose a device and an app to get started.' : 'Open a project to get started.'));
     return;
   }
   const actions = element('div', 'actions');
   if (current.selectedSerial && current.selectedSerial !== current.target.serial) {
     card.append(element('p', 'app-device-warning', `App on ${deviceIdentity(targetDevice?.label, current.target.serial)}`));
   }
-  const blocked = !current.project || !current.target || !current.targetAvailable || current.projectLoading || checking || current.saving || !!current.running || !!current.adbRecovery;
+  const blocked = !current.project || !current.target || !current.targetAvailable || current.projectLoading || checking || current.saving || !!current.running || !!current.adbRecovery || adbConnection.blocksOtherActions();
   for (const spec of quickActions) button(actions, spec.label, () => invoke(() => model.run(spec.action)), blocked, current.running === spec.action, spec.action === 'launch' ? 'default' : 'outline');
   card.append(actions);
   const appLinks = element('div', 'app-links');
   appDetailsEntry(appLinks, current);
   permissionsEntry(appLinks, current);
   card.append(appLinks);
-  const data = element('details', 'app-data');
-  data.open = appDataOpen || preparing || !!confirmation;
-  const dataSummary = element('summary', '', 'Clear data & uninstall');
-  dataSummary.dataset.focusKey = 'app-data';
-  dataSummary.addEventListener('click', (event) => {
-    event.preventDefault();
-    if (data.open && (preparing || confirmation)) return;
-    appDataOpen = !data.open; render();
-  });
-  data.append(dataSummary);
+  const data = element('div', 'app-data');
   const destructive = element('div', 'data-action-buttons');
   button(destructive, 'Clear data', () => prepare('clear-data'), blocked || preparing || !!confirmation);
   button(destructive, 'Uninstall', () => prepare('uninstall'), blocked || preparing || !!confirmation);
@@ -554,7 +536,6 @@ function target(parent: HTMLElement, current: HubState): void {
 
 function deepLinks(parent: HTMLElement, current: HubState): void {
   const section = element('section', 'deep-links');
-  section.append(element('h2', '', 'Deep Links'));
   const form = element('form', 'deep-links-form');
   const fieldRoot = element('div', 'deep-links-field'); fieldRoot.dataset.search = 'deep-link';
   const field = element('input', 'deep-links-input');
@@ -586,8 +567,8 @@ function deepLinks(parent: HTMLElement, current: HubState): void {
   const selectedDevice = current.devices.find((item) => item.serial === current.selectedSerial);
   const appGroup = element('div', 'deep-link-action');
   const deviceGroup = element('div', 'deep-link-action');
-  const appDestination = element('span', mismatch ? 'destination mismatch' : 'destination', current.target ? mismatch ? `App on ${deviceIdentity(appDevice?.label, current.target.serial)}` : 'Current app' : 'Choose an app target first');
-  const deviceDestination = element('span', mismatch ? 'destination mismatch' : 'destination', current.selectedSerial ? mismatch ? `Selected device: ${deviceIdentity(selectedDevice?.label, current.selectedSerial)}` : 'Selected device' : 'Choose a device first');
+  const appDestination = element('span', mismatch ? 'destination mismatch' : 'destination', current.target ? `${current.target.packageName} on ${deviceIdentity(appDevice?.label, current.target.serial)}` : 'Choose an app target first');
+  const deviceDestination = element('span', mismatch ? 'destination mismatch' : 'destination', current.selectedSerial ? `Selected device: ${deviceIdentity(selectedDevice?.label, current.selectedSerial)}` : 'Choose a device first');
   appDestination.id = 'deep-link-app-destination';
   deviceDestination.id = 'deep-link-device-destination';
   appGroup.append(submitRoot, appDestination);
@@ -602,7 +583,7 @@ function deepLinks(parent: HTMLElement, current: HubState): void {
 }
 
 function permissionsEntry(parent: HTMLElement, current: HubState): void {
-  navigationRow(parent, 'Permissions', '', openPermissions, !allowed(current));
+  navigationRow(parent, 'Permissions', '', openPermissions, !allowed(current) || adbConnection.blocksOtherActions());
 }
 
 function appDetailsEntry(parent: HTMLElement, current: HubState): void {
@@ -611,7 +592,7 @@ function appDetailsEntry(parent: HTMLElement, current: HubState): void {
     resetConfirmation(); mode = 'app-details'; render();
     app.querySelector<HTMLElement>('[data-focus-key="button:Back to target"] button')?.focus({ preventScroll: true });
     loadAppDetails();
-  }, !allowed(current));
+  }, !allowed(current) || adbConnection.blocksOtherActions());
 }
 
 function appDetailsPage(parent: HTMLElement, current: HubState): void {
@@ -665,16 +646,26 @@ function appDetailsPage(parent: HTMLElement, current: HubState): void {
 
 function deviceToolsEntry(parent: HTMLElement, current: HubState): void {
   const device = current.devices.find((item) => item.serial === current.selectedSerial);
-  const enabled = !!current.project && !current.projectLoading && !current.loadingDevices && !current.adbRecovery && device?.state === 'device';
+  const enabled = !!current.project && !current.projectLoading && !current.loadingDevices && !current.saving && !current.adbRecovery && !adbConnection.blocksOtherActions() && device?.state === 'device';
   const section = element('section', 'device-tools-entry');
-  const identity = current.selectedSerial ? deviceIdentity(device?.label, current.selectedSerial) : 'Choose an available device';
-  navigationRow(section, 'Device tools', identity, openDeviceTools, !enabled);
+  section.append(element('h2', '', 'Device tools'));
+  if (!current.loadingDevices && device?.state !== 'device') {
+    section.append(element('p', 'navigation-hint', 'Choose an available device'));
+  }
+  const actions = element('div', 'device-tool-actions');
+  button(actions, 'Screenshot', () => openDeviceTools('screenshot'), !enabled);
+  button(actions, 'Install APK', () => openDeviceTools('install'), !enabled);
+  section.append(actions);
   parent.append(section);
 }
 
 function logcatEntry(parent: HTMLElement, current: HubState): void {
   const section = element('section', 'logcat-entry');
-  navigationRow(section, 'Logcat', 'View device logs', () => { resetConfirmation(); mode = 'logcat'; render(); }, !!current.adbRecovery);
+  navigationRow(section, 'Logcat', 'View device logs', () => { resetConfirmation(); mode = 'logcat'; render(); }, !!current.adbRecovery || adbConnection.blocksOtherActions());
+  navigationRow(section, 'Deep Links', '', () => {
+    resetConfirmation(); mode = 'deep-links'; render();
+    app.querySelector<HTMLElement>('[data-focus-key="button:Back to target"] button')?.focus({ preventScroll: true });
+  }, !!current.adbRecovery || adbConnection.blocksOtherActions());
   parent.append(section);
 }
 
@@ -707,10 +698,29 @@ function render(): void {
   const current = state;
   const compact = surface === 'status';
   const page = element('div', compact ? 'status' : 'panel');
-  if (!compact && (mode === 'permissions' || mode === 'app-details')) {
+  if (!compact && (mode === 'permissions' || mode === 'app-details' || mode === 'deep-links')) {
     if (mode === 'permissions') permissions.mount(page, current);
-    else appDetailsPage(page, current);
+    else if (mode === 'app-details') appDetailsPage(page, current);
+    else {
+      const header = element('div', 'permissions-header');
+      mountBackButton(header, () => { mode = 'target'; render(); app.querySelector<HTMLElement>('[data-focus-key="button:Deep Links"] button')?.focus({ preventScroll: true }); });
+      header.append(element('h1', '', 'Deep Links'));
+      page.append(header);
+      const notice = localError ? { tone: 'error' as const, text: localError } : current.notice;
+      if (notice) {
+        const root = element('div', 'notice');
+        root.setAttribute('role', notice.tone === 'error' ? 'alert' : 'status');
+        page.append(root);
+        mountBanner(root, { tone: notice.tone, title: notice.text });
+      }
+      deepLinks(page, current);
+    }
     app.replaceChildren(page);
+    if (mode === 'deep-links' && searchKind === 'deep-link') {
+      const next = app.querySelector<HTMLInputElement>('[data-search="deep-link"] input');
+      next?.focus({ preventScroll: true });
+      if (next && selectionStart !== null && selectionEnd !== null) next.setSelectionRange(selectionStart, selectionEnd);
+    }
     if (focusKey) {
       const wrapper = Array.from(app.querySelectorAll<HTMLElement>('[data-focus-key]')).find((node) => node.dataset.focusKey === focusKey);
       const next = wrapper?.querySelector<HTMLButtonElement>('button');
@@ -739,11 +749,10 @@ function render(): void {
   if (!compact) {
     const layout = element('div', 'panel-layout');
     picker(layout, current);
-    target(layout, current);
     const side = element('div', 'panel-side');
-    deviceToolsEntry(side, current); logcatEntry(side, current);
+    logcatEntry(side, current); deviceToolsEntry(side, current);
     layout.append(side);
-    deepLinks(layout, current);
+    target(layout, current);
     page.append(layout);
   }
   if (activePopover) retirePopover();
@@ -824,8 +833,17 @@ host.onReady((ready) => {
         confirmedProjectId = next.project.id;
       }
       if (next.project && projectId !== next.project.id) {
-        if (projectId !== null) { adbConnection.closeWifi(); clearSearch(); contextVersion++; pickerOpen = null; pickerVersion++; connectionOpen = false; appDataOpen = false; }
+        if (projectId !== null) { adbConnection.closeWifi(); clearSearch(); contextVersion++; pickerOpen = null; pickerVersion++; }
+        lastSettledOnline = null;
         projectId = next.project.id;
+      }
+      if (next.project && !next.projectLoading && !next.loadingDevices) {
+        const online = next.devices.some((device) => device.state === 'device');
+        if (online) lastSettledOnline = true;
+        else if (state?.loadingDevices && !next.adbRecovery && next.notice?.tone !== 'error') {
+          if (lastSettledOnline === true) { pickerOpen = null; pickerVersion++; }
+          lastSettledOnline = false;
+        }
       }
       const sameContext = state?.project?.id === next.project?.id && state?.target?.serial === next.target?.serial && state?.target?.packageName === next.target?.packageName;
       const typeChanged = !!state && sameContext && targetIsSimulator(state) !== targetIsSimulator(next);

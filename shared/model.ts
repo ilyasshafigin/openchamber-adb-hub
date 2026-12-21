@@ -1,4 +1,5 @@
 import { HostRequestError, type GuestProject, type GuestProjectsSnapshot, type GuestRequest, type HostClient, type ToastRequest } from '@openchamber/sdk';
+import type { CaptureIdentity } from './logcat-protocol';
 import { PACKAGES_CHANGED, PROJECT_APPS_CHANGED, SELECTION_CHANGED, readTransportSnapshot, type Action, type ActionConfirmation, type AdbRecovery, type AppDetails, type DestructiveAction, type Device, type PermissionChange, type PermissionSnapshot, type Target, type TransportSnapshot } from './protocol';
 import { parseProjectApps, type ProjectApp } from './project-apps';
 
@@ -32,9 +33,32 @@ const storageKey = (id: string) => `target:${id}`;
 const directoryKey = (directory: string) => directory.replace(/\\/g, '/').replace(/\/+$/, '') || '/';
 const sameTarget = (a: Target | null, b: Target | null) => a?.serial === b?.serial && a?.packageName === b?.packageName;
 const record = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null;
-const readTarget = (value: unknown): Target | null => record(value) && typeof value.serial === 'string' && typeof value.packageName === 'string'
+type Selection = { serial: string; packageName: string | null };
+const readSelection = (value: unknown): Selection | null => record(value) && typeof value.serial === 'string' &&
+  (value.packageName === null || typeof value.packageName === 'string')
   ? { serial: value.serial, packageName: value.packageName } : null;
+const selectionTarget = (selection: Selection | null): Target | null => selection && selection.packageName !== null
+  ? { serial: selection.serial, packageName: selection.packageName } : null;
+const readTarget = (value: unknown): Target | null => selectionTarget(readSelection(value));
 const online = (devices: Device[], serial: string | null) => devices.some(device => device.serial === serial && device.state === 'device');
+
+function departingCapture(state: unknown, serial: string): CaptureIdentity | null {
+  if (!record(state) || (state.serial !== null && typeof state.serial !== 'string')) throw new Error('Invalid Logcat state.');
+  switch (state.status) {
+    case 'idle':
+    case 'stopping':
+    case 'error':
+      return null;
+    case 'starting':
+    case 'running':
+      if (state.serial === serial && typeof state.instanceId === 'string' && state.instanceId.trim() &&
+        typeof state.runId === 'number' && Number.isSafeInteger(state.runId) && state.runId > 0) {
+        return { instanceId: state.instanceId, runId: state.runId };
+      }
+      if (state.serial && state.serial !== serial) return null;
+  }
+  throw new Error('Invalid Logcat state.');
+}
 
 function deviceDeepLinkReady(state: HubState | null, running: null | 'deep-link-device'): boolean {
   return !!state?.project && !state.projectLoading && !state.loadingDevices && !state.saving &&
@@ -58,6 +82,7 @@ export class HubModel {
   private context = 0;
   private resolution = 0;
   private storageRead = 0;
+  private pendingSelectionRestore: number | null = null;
   private packageRead = 0;
   private discoveryRead = 0;
   private successfulDiscovery = 0;
@@ -79,7 +104,7 @@ export class HubModel {
     if (this.started) return;
     this.started = true;
     this.host.onServiceEvent(({ topic }) => {
-      if (topic === SELECTION_CHANGED && !this.state.saving) void this.restore();
+      if (topic === SELECTION_CHANGED) void this.restore();
       if (topic === PACKAGES_CHANGED) void this.refresh();
       if (topic === PROJECT_APPS_CHANGED) void this.reloadProjectApps();
     });
@@ -190,15 +215,48 @@ export class HubModel {
   private async restore(discover = false): Promise<void> {
     if (!this.deviceStorage || !this.state.project) return;
     const { context } = this;
+    if (this.state.saving) {
+      this.pendingSelectionRestore = context;
+      return;
+    }
     const request = ++this.storageRead;
     try {
-      const target = readTarget(await this.host.storage.get(storageKey(this.state.project.id), storageScope));
+      const selection = readSelection(await this.host.storage.get(storageKey(this.state.project.id), storageScope));
       if (context !== this.context || request !== this.storageRead) return;
-      const changed = !sameTarget(this.state.target, target);
-      if (changed) this.update({ target, selectedSerial: target?.serial ?? null, targetAvailable: false, packages: [], packageInventoryReady: false, notice: null });
+      const target = selectionTarget(selection);
+      // An unrelated broadcast need not have a preference for this project.
+      const selectedSerial = selection?.serial ?? (this.state.target ? null : this.state.selectedSerial);
+      if (!discover && selection && !target && selectedSerial === this.state.selectedSerial) {
+        // Clearing just the app preference does not invalidate the device's package inventory.
+        if (this.state.target) this.update({ target: null, targetAvailable: false });
+        return;
+      }
+      const changed = selectedSerial !== this.state.selectedSerial || !sameTarget(this.state.target, target);
+      if (changed) {
+        this.packageRead++;
+        this.update({ target, selectedSerial, targetAvailable: false, packages: [], loadingPackages: false, packageInventoryReady: false, notice: null });
+      }
       if (changed || discover) await this.refresh(!discover);
     } catch (error) {
       if (context === this.context && request === this.storageRead) this.fail(error, { targetAvailable: false });
+    }
+  }
+
+  private async finishSelection(context: number): Promise<void> {
+    if (context !== this.context) return;
+    const reconcile = this.pendingSelectionRestore === context;
+    this.pendingSelectionRestore = null;
+    this.update({ saving: false });
+    if (reconcile && context === this.context) await this.restore();
+  }
+
+  private async publishSelection(): Promise<string | null> {
+    try {
+      // Other frames reload the selection from their own profile; the event contains no target.
+      await this.request({ method: 'POST', path: '/selection-changed' });
+      return null;
+    } catch {
+      return 'Could not notify other panels of the selection change. They may still show the previous selection.';
     }
   }
 
@@ -290,9 +348,59 @@ export class HubModel {
   }
 
   async selectDevice(serial: string): Promise<void> {
-    if (!this.state.project || this.state.loadingDevices || this.state.saving || this.state.running || !online(this.state.devices, serial)) return;
-    this.update({ selectedSerial: serial, packages: [], packageInventoryReady: false, notice: null });
-    await this.loadPackages(serial);
+    const { project, selectedSerial, projectLoading, loadingDevices, saving, running, adbRecovery } = this.state;
+    if (!project || !this.deviceStorage || projectLoading || loadingDevices || saving || running || adbRecovery ||
+      serial === selectedSerial || !online(this.state.devices, serial)) return;
+    const { context, deviceSelectionVersion } = this;
+    const epoch = ++this.storageRead;
+    const sameContext = () => context === this.context && this.state.project?.id === project.id;
+    const current = () => sameContext() && epoch === this.storageRead;
+    const warnings: string[] = [];
+    let capture: CaptureIdentity | null = null;
+    this.update({ saving: true, notice: null });
+    try {
+      if (!current()) return;
+      if (selectedSerial) {
+        try {
+          const result = await this.request({ method: 'GET', path: '/logcat/state' });
+          capture = departingCapture(result.state, selectedSerial);
+        } catch {
+          warnings.push('Could not check Logcat on the previous device. A capture there may still be running.');
+        }
+      }
+      if (!current() || deviceSelectionVersion !== this.deviceSelectionVersion || this.state.running ||
+        this.state.adbRecovery || !online(this.state.devices, serial)) return;
+      await this.host.storage.set(storageKey(project.id), { serial, packageName: null }, storageScope);
+      if (current()) {
+        this.packageRead++;
+        this.update({ selectedSerial: serial, target: null, targetAvailable: false, packages: [], loadingPackages: false, packageInventoryReady: false });
+      }
+      const warning = await this.publishSelection();
+      if (!current()) return;
+      if (warning) warnings.push(warning);
+      if (capture) {
+        try {
+          const result = await this.request({ method: 'POST', path: '/logcat/stop', body: JSON.stringify(capture) });
+          const stopped = result.state;
+          if (!record(stopped) || stopped.status !== 'idle' || stopped.serial !== selectedSerial ||
+            stopped.instanceId !== capture.instanceId || stopped.runId !== capture.runId) throw new Error('Unexpected Logcat stop response.');
+        } catch {
+          warnings.push('Could not confirm Logcat stopped on the previous device. A capture there may still be running.');
+        }
+      }
+      if (!current()) return;
+      await this.loadPackages(serial);
+    } catch (error) {
+      if (current()) this.fail(error, {});
+      return;
+    } finally {
+      await this.finishSelection(context);
+    }
+    // Reconciling a queued selection can replace the notice while restoring its inventory.
+    if (warnings.length && sameContext()) {
+      if (this.state.notice) warnings.push(this.state.notice.text);
+      this.update({ notice: { tone: 'error', text: warnings.join(' ') } });
+    }
   }
 
   private async loadPackages(serial: string): Promise<void> {
@@ -313,20 +421,46 @@ export class HubModel {
   }
 
   async selectPackage(packageName: string): Promise<void> {
-    const { project, selectedSerial, packages, loadingPackages, saving, running } = this.state;
-    if (!project || !this.deviceStorage || !selectedSerial || loadingPackages || saving || running || !packages.includes(packageName)) return;
+    const { selectedSerial, packages, loadingDevices, loadingPackages } = this.state;
+    if (!selectedSerial || loadingDevices || loadingPackages || !online(this.state.devices, selectedSerial) || !packages.includes(packageName)) return;
     const target = { serial: selectedSerial, packageName };
     if (sameTarget(target, this.state.target)) return;
-    const { context } = this;
-    this.storageRead++;
+    await this.saveAppSelection(target);
+  }
+
+  async clearAppSelection(): Promise<void> {
+    const { target, selectedSerial } = this.state;
+    if (!target || selectedSerial !== target.serial) return;
+    await this.saveAppSelection({ serial: selectedSerial, packageName: null }, target);
+  }
+
+  private async saveAppSelection(selection: Selection, expectedTarget?: Target): Promise<void> {
+    const { project, projectLoading, saving, running, adbRecovery } = this.state;
+    if (!project || !this.deviceStorage || projectLoading || saving || running || adbRecovery) return;
+    const target = selectionTarget(selection);
+    const { context, deviceSelectionVersion } = this;
+    const epoch = ++this.storageRead;
+    const current = () => context === this.context && this.state.project?.id === project.id && epoch === this.storageRead;
     this.update({ saving: true, notice: null });
     try {
-      await this.host.storage.set(storageKey(project.id), target, storageScope);
-      if (context === this.context) this.update({ target, targetAvailable: true, saving: false });
-      // Other open frames reload their own profile's selection; no target leaves storage in the event.
-      void this.request({ method: 'POST', path: '/selection-changed' }).catch(() => {});
+      if (!current()) return;
+      const saved = readSelection(await this.host.storage.get(storageKey(project.id), storageScope));
+      if (!current() || deviceSelectionVersion !== this.deviceSelectionVersion || this.state.running || this.state.adbRecovery ||
+        (target && !online(this.state.devices, selection.serial))) return;
+      // The read itself may have captured the old preference before a queued event arrived.
+      if (this.pendingSelectionRestore === context) return;
+      if (expectedTarget ? !sameTarget(selectionTarget(saved), expectedTarget) : saved && saved.serial !== selection.serial) {
+        this.pendingSelectionRestore = context;
+        return;
+      }
+      await this.host.storage.set(storageKey(project.id), selection, storageScope);
+      if (current()) this.update({ target, targetAvailable: target !== null });
+      const warning = await this.publishSelection();
+      if (warning && current()) this.update({ notice: { tone: 'error', text: warning } });
     } catch (error) {
-      if (context === this.context) this.fail(error, { saving: false });
+      if (current()) this.fail(error, {});
+    } finally {
+      await this.finishSelection(context);
     }
   }
 

@@ -132,7 +132,7 @@ export function createAdbConnection(options: Options) {
       if (recoveryBlocked(getState())) return;
       restartConfirmation = true; render();
       app.querySelector<HTMLElement>('.recovery-confirmation [data-focus-key="button:Cancel"] button')?.focus({ preventScroll: true });
-    }, blockedRecovery || restartConfirmation, current.adbRecovery === 'restart-server', 'destructive');
+    }, blockedRecovery || restartConfirmation, current.adbRecovery === 'restart-server', 'outline');
   }
 
   function mountConfirmation(wrapper: HTMLElement, current: HubState): void {
@@ -169,6 +169,7 @@ export function createAdbConnection(options: Options) {
   return {
     mountRefresh, mountRestart, mountConfirmation, mountDeviceControls, closeWifi,
     hasActiveFlow: () => wifiOpen || restartConfirmation,
+    blocksOtherActions: () => wifiBusy || restartConfirmation,
     closeWifiIfOpen: () => { if (wifiOpen) closeWifi(); },
     closeWifiIfInactive: () => { if (wifiOpen && (getSurface() !== 'panel' || getMode() !== 'target')) closeWifi(); },
     resetRestart: () => { restartConfirmation = false; },

@@ -23,13 +23,14 @@ export class DeviceToolsView {
   private total = 0;
   private replacementResolver: ((replace: boolean) => void) | null = null;
 
-  constructor(private host: HostClient, private serial: string, private deviceLabel: string, private current: () => boolean, private isSimulator: () => boolean, private back: () => void) {
+  constructor(private host: HostClient, private serial: string, private deviceLabel: string, private current: () => boolean, private isSimulator: () => boolean, private back: () => void, private tool: 'screenshot' | 'install') {
     this.root.className = 'device-tools';
     this.paint();
   }
 
   isCurrent(): boolean { return this.alive && this.current(); }
   refresh(): void { this.paint(); }
+  startCapture(): void { if (this.tool === 'screenshot') void this.capture(); }
   mount(parent: HTMLElement): void { if (this.root.parentElement !== parent) parent.replaceChildren(this.root); }
   dispose(): void { this.alive = false; this.epoch++; this.resolveReplacement(false); this.file = null; this.screenshot = null; this.root.remove(); }
   private active(version: number): boolean { return this.isCurrent() && this.epoch === version; }
@@ -128,7 +129,7 @@ export class DeviceToolsView {
     const focus = restoreFocus ?? (document.activeElement instanceof HTMLElement && this.root.contains(document.activeElement) ? document.activeElement.dataset.toolFocus : undefined);
     const header = this.element('div', 'permissions-header');
     mountBackButton(header, this.back);
-    header.append(this.element('h1', '', 'Device tools'));
+    header.append(this.element('h1', '', this.tool === 'screenshot' ? 'Screenshot' : 'Install APK'));
     const device = this.element('p', 'device-tools-target', this.deviceLabel !== this.serial ? `${this.deviceLabel} · ${this.serial}` : this.serial);
     const screenshot = this.element('section', 'device-tool-section');
     screenshot.append(this.element('h2', '', 'Screenshot'));
@@ -179,7 +180,7 @@ export class DeviceToolsView {
     } else if (this.phase === 'cancelling') install.append(this.element('p', 'device-tool-hint', 'Stopping upload…'));
     else if (this.phase === 'installing') install.append(this.element('p', 'device-tool-hint', 'Installing… This cannot be undone by leaving this panel.'));
     if (this.message) { const message = this.element('p', this.error ? 'device-tool-message error' : 'device-tool-message', this.message); message.setAttribute('role', 'status'); install.append(message); }
-    this.root.replaceChildren(header, device, screenshot, install);
+    this.root.replaceChildren(header, device, this.tool === 'screenshot' ? screenshot : install);
     if (focus) this.root.querySelector<HTMLElement>(`[data-tool-focus="${focus}"]`)?.focus({ preventScroll: true });
   }
 }

@@ -13,8 +13,10 @@ const projects: GuestProjectsSnapshot = { kind: 'projects', state: 'ready', proj
 const market = { serial: 'phone', packageName: 'com.example.market' };
 const finance = { serial: 'emu', packageName: 'com.example.finance' };
 const transport = { userId: 10, transportId: '7', generation: '123e4567-e89b-42d3-a456-426614174000' };
+const captureIdentity = { instanceId: 'test-instance', runId: 7 };
+const phoneCapture = { ...captureIdentity, status: 'running', serial: 'phone', packageName: null };
 
-function setup(overrides: { onProjects?: ConstructorParameters<typeof HubModel>[0]['onProjects']; listWorktrees?: ConstructorParameters<typeof HubModel>[0]['listWorktrees']; readFile?: ConstructorParameters<typeof HubModel>[0]['readFile']; projectWaitMs?: number; actionError?: string; deepLinkError?: string; deviceDeepLink?: () => Promise<void>; beforePackages?: () => Promise<void>; actionTarget?: () => Promise<unknown>; appDetails?: () => Promise<unknown>; permissions?: () => Promise<unknown>; permissionSettingsError?: string; permissionChangeError?: string; recovery?: () => Promise<void> } = {}) {
+function setup(overrides: { onProjects?: ConstructorParameters<typeof HubModel>[0]['onProjects']; listWorktrees?: ConstructorParameters<typeof HubModel>[0]['listWorktrees']; readFile?: ConstructorParameters<typeof HubModel>[0]['readFile']; projectWaitMs?: number; actionError?: string; deepLinkError?: string; deviceDeepLink?: () => Promise<void>; beforePackages?: () => Promise<void>; actionTarget?: () => Promise<unknown>; appDetails?: () => Promise<unknown>; permissions?: () => Promise<unknown>; permissionSettingsError?: string; permissionChangeError?: string; recovery?: () => Promise<void>; beforeWrite?: () => Promise<void>; logcatState?: () => Promise<unknown>; logcatStop?: () => Promise<unknown>; broadcastError?: boolean } = {}) {
   const persisted = new Map<string, JsonValue>();
   const actions: unknown[] = [];
   const toasts: ToastRequest[] = [];
@@ -22,7 +24,7 @@ function setup(overrides: { onProjects?: ConstructorParameters<typeof HubModel>[
   let devices: Device[] = [{ serial: 'phone', label: 'Phone', state: 'device' }, { serial: 'emu', label: 'Emulator', state: 'device' }];
   const eventListeners: ((event: { topic: string; data: JsonValue }) => void)[] = [];
   let beforeRead: (() => Promise<void>) | undefined;
-  const fixture = (directory: string) => {
+  const fixture = (directory: string, afterReadSnapshot?: (value: JsonValue | undefined) => Promise<void>) => {
     let onDirectory: ((directory: string | null) => void) | undefined;
     const model = new HubModel({
       onReady(listener) { listener({ directory, features: { deviceStorage: true } } as HostReadyContext); return () => {}; },
@@ -36,8 +38,14 @@ function setup(overrides: { onProjects?: ConstructorParameters<typeof HubModel>[
       readFile: overrides.readFile ?? (async () => { throw new HostRequestError('NOT_FOUND', 'Not found'); }),
       async toast(notification) { toasts.push(notification); },
       storage: {
-        async get(key, options) { expect(options).toEqual({ scope: 'device' }); await beforeRead?.(); return persisted.get(key); },
-        async set(key, value, options?: GuestStorageOptions) { expect(options).toEqual({ scope: 'device' }); persisted.set(key, value); },
+        async get(key, options) {
+          expect(options).toEqual({ scope: 'device' });
+          await beforeRead?.();
+          const value = persisted.get(key);
+          if (afterReadSnapshot) await afterReadSnapshot(value);
+          return value;
+        },
+        async set(key, value, options?: GuestStorageOptions) { expect(options).toEqual({ scope: 'device' }); await overrides.beforeWrite?.(); persisted.set(key, value); },
         async delete(key) { persisted.delete(key); },
         async keys() { return [...persisted.keys()]; },
       },
@@ -71,7 +79,20 @@ function setup(overrides: { onProjects?: ConstructorParameters<typeof HubModel>[
           catch (error) { return { status: 400, body: JSON.stringify({ message: (error as Error).message }) }; }
         }
         if (request.path === '/packages') await overrides.beforePackages?.();
-        if (request.path === '/selection-changed') for (const listener of eventListeners) listener({ topic: SELECTION_CHANGED, data: null });
+        if (request.path === '/logcat/state' || request.path === '/logcat/stop') {
+          try {
+            const state = request.path === '/logcat/state'
+              ? await (overrides.logcatState?.() ?? { status: 'idle', serial: null, instanceId: captureIdentity.instanceId, runId: 0 })
+              : await overrides.logcatStop?.();
+            return { status: 200, body: JSON.stringify({ state, entries: [], firstSeq: 0, lastSeq: 0, omitted: 0 }) };
+          } catch (error) {
+            return { status: request.path === '/logcat/stop' ? 409 : 503, body: JSON.stringify({ message: (error as Error).message }) };
+          }
+        }
+        if (request.path === '/selection-changed') {
+          if (overrides.broadcastError) return { status: 503, body: '{}' };
+          for (const listener of eventListeners) listener({ topic: SELECTION_CHANGED, data: null });
+        }
         const payload = request.path === '/devices' ? { devices } : request.path === '/packages'
           ? { packages: [request.query?.serial === 'phone' ? market.packageName : finance.packageName] } : { ok: true };
         return { status: 200, body: JSON.stringify(payload), contentType: 'application/json' };
@@ -509,6 +530,310 @@ test('one frame saves a target while the other restores it without changing a di
   expect([...env.persisted.entries()]).toEqual([['target:market', market]]);
 });
 
+test('clearing the app preference keeps the serial and package inventory in both frames', async () => {
+  const env = setup();
+  env.persisted.set('target:market', market);
+  env.persisted.set('target:finance', finance);
+  const panel = env.fixture('/projects/market');
+  const status = env.fixture('/projects/market');
+  await when(panel.model, state => state.targetAvailable);
+  await when(status.model, state => state.targetAvailable);
+  const panelPackages = panel.state().packages;
+  const statusPackages = status.state().packages;
+  const before = env.requests.length;
+  await panel.model.clearAppSelection();
+  await when(status.model, state => state.target === null);
+  for (const [frame, packages] of [[panel, panelPackages], [status, statusPackages]] as const) {
+    expect(frame.state()).toMatchObject({ selectedSerial: 'phone', target: null, targetAvailable: false, packageInventoryReady: true, saving: false });
+    expect(frame.state().packages).toBe(packages);
+  }
+  expect([...env.persisted]).toEqual([
+    ['target:market', { serial: 'phone', packageName: null }],
+    ['target:finance', finance],
+  ]);
+  await panel.model.clearAppSelection(); // Already cleared: no second write or broadcast.
+  expect(env.requests.slice(before)).toEqual([{ method: 'POST', path: '/selection-changed' }]);
+});
+
+test('the saved app preference can be cleared while its device is offline and inventory is unavailable', async () => {
+  const env = setup();
+  env.setDevices([{ serial: 'phone', label: 'Phone', state: 'offline' }]);
+  env.persisted.set('target:market', market);
+  const hub = env.fixture('/projects/market');
+  await when(hub.model, state => state.devices.length === 1);
+  expect(hub.state()).toMatchObject({ selectedSerial: 'phone', target: market, targetAvailable: false, packageInventoryReady: false });
+  const before = env.requests.length;
+  await hub.model.clearAppSelection();
+  expect(hub.state()).toMatchObject({ selectedSerial: 'phone', target: null, targetAvailable: false, packageInventoryReady: false });
+  expect(env.persisted.get('target:market')).toEqual({ serial: 'phone', packageName: null });
+  expect(env.requests.slice(before)).toEqual([{ method: 'POST', path: '/selection-changed' }]);
+});
+
+test('a stale clear does not overwrite a newer app on the same serial', async () => {
+  const env = setup();
+  env.persisted.set('target:market', market);
+  const hub = env.fixture('/projects/market');
+  await when(hub.model, state => state.targetAvailable);
+  const newer = { ...market, packageName: 'com.example.newer' };
+  env.persisted.set('target:market', newer);
+  const before = env.requests.length;
+  await hub.model.clearAppSelection();
+  expect(hub.state()).toMatchObject({ selectedSerial: 'phone', target: newer, saving: false });
+  expect(env.persisted.get('target:market')).toEqual(newer);
+  expect(env.requests.slice(before).map(request => request.path)).toEqual(['/devices', '/packages']);
+});
+
+test('a failed clear leaves the saved app and package readiness intact', async () => {
+  const env = setup({ async beforeWrite() { throw new Error('Storage is unavailable.'); } });
+  env.persisted.set('target:market', market);
+  const hub = env.fixture('/projects/market');
+  await when(hub.model, state => state.targetAvailable);
+  const before = env.requests.length;
+  await hub.model.clearAppSelection();
+  expect(hub.state()).toMatchObject({ selectedSerial: 'phone', target: market, targetAvailable: true, packageInventoryReady: true, saving: false,
+    notice: { text: 'Storage is unavailable.' } });
+  expect(env.persisted.get('target:market')).toEqual(market);
+  expect(env.requests).toHaveLength(before);
+});
+
+test('same serial is a no-op; explicit switches persist each serial without an app and stop only the departing capture', async () => {
+  let capture = phoneCapture;
+  const env = setup({ logcatState: async () => capture, logcatStop: async () => (capture = { ...capture, status: 'idle' }) });
+  env.setDevices([market.serial, finance.serial, 'other'].map(serial => ({ serial, label: serial, state: 'device' })));
+  env.persisted.set('target:market', market);
+  const panel = env.fixture('/projects/market');
+  const status = env.fixture('/projects/market');
+  await when(panel.model, state => state.targetAvailable);
+  await when(status.model, state => state.targetAvailable);
+  const before = env.requests.length;
+  await panel.model.selectDevice('phone');
+  expect(env.requests).toHaveLength(before);
+  expect(panel.state()).toMatchObject({ selectedSerial: 'phone', target: market, targetAvailable: true });
+  expect(env.persisted.get('target:market')).toEqual(market);
+
+  let index = before;
+  for (const serial of ['emu', 'other']) {
+    await panel.model.selectDevice(serial);
+    expect(env.persisted.get('target:market')).toEqual({ serial, packageName: null });
+    expect(panel.state()).toMatchObject({ selectedSerial: serial, target: null, targetAvailable: false, packageInventoryReady: true, notice: null });
+    expect(await when(status.model, state => state.selectedSerial === serial && state.packageInventoryReady)).toMatchObject({
+      target: null, targetAvailable: false,
+    });
+    const effects = env.requests.slice(index).filter(request => request.path.startsWith('/logcat/') || request.method === 'POST');
+    expect(effects).toEqual([
+      { method: 'GET', path: '/logcat/state' },
+      { method: 'POST', path: '/selection-changed' },
+      ...(serial === 'emu' ? [{ method: 'POST' as const, path: '/logcat/stop', body: JSON.stringify(captureIdentity) }] : []),
+    ]);
+    index = env.requests.length;
+  }
+  const reopened = env.fixture('/projects/market');
+  expect(await when(reopened.model, state => state.packageInventoryReady)).toMatchObject({ selectedSerial: 'other', target: null });
+  await panel.model.refresh();
+  await panel.model.selectPackage(finance.packageName);
+  await when(status.model, state => state.targetAvailable);
+  expect(env.requests.slice(index).filter(request => request.path.startsWith('/logcat/'))).toEqual([]);
+});
+
+test('a stale Work Status frame cannot run its app after a device-only selection was persisted', async () => {
+  const env = setup();
+  env.persisted.set('target:market', market);
+  const actionFrame = env.fixture('/projects/market');
+  await when(actionFrame.model, state => state.targetAvailable);
+  env.persisted.set('target:market', { serial: 'emu', packageName: null });
+  // Simulate storage changing before the selection event reaches this frame.
+  await actionFrame.model.run('launch');
+  expect(env.actions).toEqual([]);
+  expect(env.persisted.get('target:market')).toEqual({ serial: 'emu', packageName: null });
+  expect(env.requests.filter(request => request.path.startsWith('/logcat/'))).toEqual([]);
+  expect(actionFrame.state()).toMatchObject({ selectedSerial: 'emu', target: null });
+});
+
+test('selecting an app from a stale inventory re-reads and restores the current stored serial', async () => {
+  const env = setup();
+  const status = env.fixture('/projects/market');
+  await when(status.model, state => state.devices.length === 2);
+  await status.model.selectDevice('phone');
+  env.persisted.set('target:market', { serial: 'emu', packageName: null });
+  const before = env.requests.length;
+  await status.model.selectPackage(market.packageName);
+  expect(status.state()).toMatchObject({ selectedSerial: 'emu', target: null });
+  expect(env.persisted.get('target:market')).toEqual({ serial: 'emu', packageName: null });
+  expect(env.requests.slice(before).every(request => request.method === 'GET' && !request.path.startsWith('/logcat/'))).toBe(true);
+});
+
+test('a selection event invalidates a captured storage read before the app can be saved on the old device', async () => {
+  let writes = 0;
+  const env = setup({ async beforeWrite() { writes++; } });
+  const oldSelection = { serial: 'phone', packageName: null };
+  env.persisted.set('target:market', oldSelection);
+  const captured = Promise.withResolvers<JsonValue | undefined>();
+  const release = Promise.withResolvers<void>();
+  let holdNextRead = false;
+  const status = env.fixture('/projects/market', async value => {
+    if (!holdNextRead) return;
+    holdNextRead = false;
+    captured.resolve(value);
+    await release.promise;
+  });
+  const panel = env.fixture('/projects/market');
+  await when(status.model, state => state.packageInventoryReady);
+  await when(panel.model, state => state.packageInventoryReady);
+  holdNextRead = true;
+  const pending = status.model.selectPackage(market.packageName);
+  try {
+    expect(await captured.promise).toEqual(oldSelection);
+    await panel.model.selectDevice('emu');
+    expect(status.state()).toMatchObject({ saving: true, selectedSerial: 'phone', target: null });
+  } finally {
+    release.resolve();
+    await pending;
+  }
+  expect(writes).toBe(1);
+  expect(env.persisted.get('target:market')).toEqual({ serial: 'emu', packageName: null });
+  expect(status.state()).toMatchObject({ saving: false, selectedSerial: 'emu', target: null, packageInventoryReady: true });
+});
+
+test('a global selection event without a preference preserves the auto-selected single device', async () => {
+  const env = setup();
+  env.setDevices([{ serial: 'phone', label: 'Phone', state: 'device' }]);
+  const hub = env.fixture('/projects/market');
+  await when(hub.model, state => state.packageInventoryReady);
+  const read = Promise.withResolvers<void>();
+  env.beforeRead(async () => { read.resolve(); });
+  const before = env.requests.length;
+  env.emit(SELECTION_CHANGED);
+  await read.promise;
+  await hub.model.refresh();
+  expect(hub.state()).toMatchObject({ selectedSerial: 'phone', target: null, packageInventoryReady: true });
+  expect(env.persisted.size).toBe(0);
+  expect(env.requests.slice(before).map(request => request.path)).toEqual(['/devices', '/packages']);
+});
+
+test('a failed device save leaves the old target and never publishes or stops', async () => {
+  const env = setup({
+    logcatState: async () => phoneCapture,
+    async beforeWrite() { throw new Error('Storage is unavailable.'); },
+  });
+  env.persisted.set('target:market', market);
+  const hub = env.fixture('/projects/market');
+  await when(hub.model, state => state.targetAvailable);
+  const before = env.requests.length;
+  await hub.model.selectDevice('emu');
+  expect(env.persisted.get('target:market')).toEqual(market);
+  expect(hub.state()).toMatchObject({ selectedSerial: 'phone', target: market, targetAvailable: true, saving: false, notice: { text: 'Storage is unavailable.' } });
+  expect(env.requests.slice(before)).toEqual([{ method: 'GET', path: '/logcat/state' }]);
+});
+
+test('Logcat read failure or stale stop does not rollback or retry a saved device switch', async () => {
+  for (const failure of ['GET', 'Stop']) {
+    const env = setup({
+      async logcatState() {
+        if (failure === 'GET') throw new Error('Unavailable');
+        return { ...phoneCapture, status: 'starting', packageName: 'com.example.other' };
+      },
+      async logcatStop() { throw new Error('A new run replaced this capture.'); },
+    });
+    env.persisted.set('target:market', market);
+    const hub = env.fixture('/projects/market');
+    await when(hub.model, state => state.targetAvailable);
+    await hub.model.selectDevice('emu');
+    expect(env.persisted.get('target:market')).toEqual({ serial: 'emu', packageName: null });
+    expect(hub.state()).toMatchObject({ selectedSerial: 'emu', target: null, saving: false });
+    expect(hub.state().notice?.text).toContain('may still be running');
+    expect(env.requests.filter(request => request.path.startsWith('/logcat/'))).toEqual([
+      { method: 'GET', path: '/logcat/state' },
+      ...(failure === 'Stop' ? [{ method: 'POST' as const, path: '/logcat/stop', body: JSON.stringify(captureIdentity) }] : []),
+    ]);
+  }
+});
+
+test('a capture on another serial or without an exact identity is not stopped', async () => {
+  for (const capture of [{ ...phoneCapture, serial: 'emu' }, { ...phoneCapture, instanceId: '' }, { ...phoneCapture, runId: 0 }]) {
+    const env = setup({ logcatState: async () => capture });
+    env.persisted.set('target:market', market);
+    const hub = env.fixture('/projects/market');
+    await when(hub.model, state => state.targetAvailable);
+    await hub.model.selectDevice('emu');
+    expect(hub.state().selectedSerial).toBe('emu');
+    expect(env.requests.filter(request => request.path.startsWith('/logcat/'))).toEqual([{ method: 'GET', path: '/logcat/state' }]);
+  }
+});
+
+test('a saved selection reports when other frames could not be notified', async () => {
+  const env = setup({ broadcastError: true });
+  env.persisted.set('target:market', market);
+  const hub = env.fixture('/projects/market');
+  await when(hub.model, state => state.targetAvailable);
+  await hub.model.selectDevice('emu');
+  expect(hub.state()).toMatchObject({ selectedSerial: 'emu', target: null });
+  expect(hub.state().notice?.text).toContain('Could not notify other panels');
+});
+
+test('an app picked in Work Status during Stop is restored without losing the Stop or restoration failure', async () => {
+  for (const failRestore of [false, true]) {
+    const stop = Promise.withResolvers<unknown>();
+    const started = Promise.withResolvers<void>();
+    const env = setup({
+      logcatState: async () => phoneCapture,
+      logcatStop: () => { started.resolve(); return stop.promise; },
+    });
+    env.persisted.set('target:market', market);
+    let rejectRestore = false;
+    const hub = env.fixture('/projects/market', async () => {
+      if (rejectRestore) throw new Error('Could not restore the saved selection.');
+    });
+    const status = env.fixture('/projects/market');
+    await when(hub.model, state => state.targetAvailable);
+    await when(status.model, state => state.targetAvailable);
+    const pending = hub.model.selectDevice('emu');
+    await started.promise;
+    await when(status.model, state => state.selectedSerial === 'emu' && state.packageInventoryReady);
+    await status.model.selectPackage(finance.packageName);
+    expect(status.state().target).toEqual(finance);
+    expect(hub.state()).toMatchObject({ selectedSerial: 'emu', target: null, saving: true });
+    rejectRestore = failRestore;
+    stop.reject(new Error('A new run replaced this capture.'));
+    await pending;
+    expect(env.persisted.get('target:market')).toEqual(finance);
+    expect(hub.state()).toMatchObject({ selectedSerial: 'emu', target: failRestore ? null : finance, targetAvailable: !failRestore, saving: false });
+    expect(hub.state().notice?.text).toContain('Could not confirm Logcat stopped');
+    if (failRestore) expect(hub.state().notice?.text).toContain('Could not restore the saved selection.');
+    expect(env.requests.filter(request => request.path.startsWith('/logcat/')).map(request => request.path)).toEqual(['/logcat/state', '/logcat/stop']);
+  }
+});
+
+test('leaving the project while observing or saving a selection never stops the old capture', async () => {
+  for (const stage of ['GET', 'write']) {
+    const blocked = Promise.withResolvers<void>();
+    const entered = Promise.withResolvers<void>();
+    const hold = () => { entered.resolve(); return blocked.promise; };
+    const env = setup({
+      async logcatState() { if (stage === 'GET') await hold(); return phoneCapture; },
+      beforeWrite: stage === 'write' ? hold : undefined,
+    });
+    env.persisted.set('target:market', market);
+    env.persisted.set('target:finance', finance);
+    const panel = env.fixture('/projects/market');
+    const status = env.fixture('/projects/market');
+    await when(panel.model, state => state.targetAvailable);
+    await when(status.model, state => state.targetAvailable);
+    const pending = panel.model.selectDevice('emu');
+    await entered.promise;
+    panel.switchTo('/projects/finance');
+    await when(panel.model, state => state.targetAvailable);
+    blocked.resolve();
+    await pending;
+    expect(panel.state()).toMatchObject({ project: { id: 'finance' }, selectedSerial: 'emu', target: finance, saving: false, notice: null });
+    expect(env.persisted.get('target:market')).toEqual(stage === 'GET' ? market : { serial: 'emu', packageName: null });
+    expect(env.requests.filter(request => request.path === '/logcat/stop')).toEqual([]);
+    if (stage === 'write') {
+      expect(await when(status.model, state => state.selectedSerial === 'emu')).toMatchObject({ target: null });
+      expect(env.requests.filter(request => request.path === '/selection-changed')).toHaveLength(1);
+    }
+  }
+});
+
 test('retains a disconnected target without substituting another online device', async () => {
   const env = setup();
   env.persisted.set('target:market', market);
@@ -848,7 +1173,7 @@ test('device deep links are available before package inventory with no saved tar
   } finally { packages.resolve(); }
 });
 
-test('device deep links use inventory selection instead of saved app and never retry or fall back', async () => {
+test('device deep links work on the newly selected device without an app and never retry or fall back', async () => {
   const url = 'demo://private?token=secret';
   const env = setup({ async deviceDeepLink() { throw new Error(`private service error: ${url}`); } });
   env.persisted.set('target:market', market);
@@ -865,14 +1190,13 @@ test('device deep links use inventory selection instead of saved app and never r
   await hub.model.openDeepLinkOnDevice(' \ufeff ');
   expect(env.requests.slice(before)).toEqual([
     { method: 'POST', path: '/deep-links/open-on-device', body: JSON.stringify({ serial: 'emu', url }) },
-    { method: 'POST', path: '/deep-links/open', body: JSON.stringify({ ...market, url }) },
   ]);
-  expect(env.toasts.map(toast => toast.kind)).toEqual(['error', 'success', 'error', 'error']);
+  expect(env.toasts.map(toast => toast.kind)).toEqual(['error', 'error', 'error']);
   expect(JSON.stringify(env.toasts)).not.toContain(url);
   expect(JSON.stringify(env.toasts)).not.toContain('private service error');
   expect(JSON.stringify(hub.state())).not.toContain(url);
-  expect(env.persisted.get('target:market')).toEqual(market);
-  expect(hub.state().target).toEqual(market);
+  expect(env.persisted.get('target:market')).toEqual({ serial: 'emu', packageName: null });
+  expect(hub.state().target).toBeNull();
 
   env.setDevices([{ serial: 'emu', label: 'Emulator', state: 'offline' }, { serial: 'phone', label: 'Phone', state: 'device' }]);
   await hub.model.refresh();

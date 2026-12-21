@@ -7,6 +7,16 @@
 - Capture Logcat without selecting an app via **Device logs** or **Simulator logs**.
 - Filter by exact package name with `package:` when the package is known.
 
+### Changed
+
+- Use a compact main panel with inline device and app selection; show Wi-Fi and ADB controls beside the expanded device list.
+- Add separate **Screenshot**, **Install APK**, and **Deep Links** entry points. **Screenshot** captures immediately; **Clear data** and **Uninstall** are separate from **Launch**, **Force stop**, and **Restart**, with existing confirmations.
+- Use a unified panel style and compact **Logcat** header. Explicitly switching devices clears the app selection and stops a capture on the previous device without clearing its buffer or starting one on the new device. **Clear app selection** clears only the app selection, leaving the device selected and not changing app data or Logcat capture.
+
+### Fixed
+
+- Avoid repeating the serial in the selected-device label for Android Simulator.
+
 ## [0.7.1]
 
 ### Changed
