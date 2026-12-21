@@ -863,6 +863,124 @@ function identity({ state: { instanceId, runId } }: Snapshot): CaptureIdentity {
 function log(pid: number, text: string) { return `01-01 12:34:56.789 ${pid} ${pid} I Test: ${text}\n`; }
 
 describe("Захват Logcat в HTTP-сервисе", () => {
+  const device = { serial: "SERIAL", mode: "device" };
+
+  test("проверяет режим и уникальность online-устройства до запуска", async () => {
+    const fake = new FakeAdb();
+    const hub = await serveLogcat(fake);
+    expect((await hub.state()).state.sourceKind).toBeNull();
+    for (const body of [{ serial: "SERIAL" }, { ...target, mode: "unknown" }, { ...device, mode: null },
+      { ...device, packageName: null }, { ...device, packageName: target.packageName }]) {
+      expect((await hub.request("/logcat/start", body)).status).toBe(400);
+    }
+    expect(fake.calls).toEqual([]);
+    for (const serial of ["MISSING", "OTHER"]) {
+      expect((await hub.request("/logcat/start", { ...device, serial })).status).toBe(400);
+    }
+    fake.devices += "SERIAL device product:simulator_demo device:simulator transport_id:42\n";
+    for (const body of [device, { ...target, mode: "app" }]) {
+      const result = await hub.request("/logcat/start", body);
+      expect(result.status).toBe(400);
+      expect(await result.json()).toEqual({ message: TRANSPORT_TARGET_CHANGED });
+    }
+    expect(fake.calls.every(args => args[0] === "devices")).toBe(true);
+    expect((await hub.state()).state.runId).toBe(0);
+  });
+
+  test("без цели сразу читает устройство; точная атрибуция не меняет старые записи и закреплённый источник", async () => {
+    const fake = new FakeAdb();
+    fake.devices += "READY device\n";
+    fake.packages = "package:org.example\npackage:android\n";
+    fake.ps = "PID NAME\n111 org.example\n222 org.example:worker\n333 org.example.other\n444 custom\n555 android\n";
+    fake.hold = args => args.includes("packages");
+    const hub = await serveLogcat(fake, 20);
+    const running = await hub.snapshot(hub.request("/logcat/start", device));
+    expect(running.state).toMatchObject({ status: "running", sourceKind: "device", serial: "SERIAL", packageName: null, pids: [] });
+    const reader = fake.held.find(proc => proc.args.includes("logcat"))!;
+    const inventory = fake.held.find(proc => proc.args.includes("packages"))!;
+    expect(inventory.args).toEqual(["-s", "SERIAL", "shell", "pm", "list", "packages"]);
+    reader.stdout.write(log(111, "before inventory"));
+    await eventually(hub.state, shot => shot.entries.length === 1);
+    inventory.close(fake.packages);
+    expect((await hub.request("/selection-changed", {})).status).toBe(200);
+    expect((await hub.request("/logcat/start", { ...device, serial: "READY" })).status).toBe(409);
+    reader.stdout.write("continuation of before inventory\n" + log(111, "exact") + log(222, "suffix") + log(333, "near match") + log(444, "org.example in text") +
+      log(555, "system package") + log(999, "unknown PID"));
+    const shot = await eventually(hub.state, current => current.entries.length === 8);
+    expect(identity(shot)).toEqual(identity(running));
+    expect(shot.entries.map(entry => [entry.processName, entry.packageName])).toEqual([
+      ["org.example", undefined], ["org.example", undefined], ["org.example", "org.example"], ["org.example:worker", "org.example"],
+      ["org.example.other", undefined], ["custom", undefined], ["android", "android"], [undefined, undefined],
+    ]);
+    expect(fake.calls.filter(args => args.includes("packages"))).toHaveLength(1);
+    expect(fake.calls.filter(args => args.includes("ps") || args.includes("logcat")).every(args => args[1] === "SERIAL")).toBe(true);
+    const stopped = await hub.snapshot(hub.request("/logcat/stop", identity(shot)));
+    expect(stopped.state).toMatchObject({ status: "idle", sourceKind: "device", serial: "SERIAL", packageName: null, pids: [] });
+    expect(stopped.entries).toEqual(shot.entries);
+  });
+
+  test("ошибки pm и ps не прерывают device capture, старые PID очищаются до fallback", async () => {
+    const fake = new FakeAdb();
+    fake.hold = args => args.includes("packages") || args.includes("ps");
+    const hub = await serveLogcat(fake, 10);
+    const running = await hub.snapshot(hub.request("/logcat/start", device));
+    const reader = fake.held.find(proc => proc.args.includes("logcat"))!;
+    fake.held.find(proc => proc.args.includes("packages"))!.close("", 1);
+    const polls = () => fake.held.filter(proc => proc.args.includes("ps"));
+    polls()[0]!.close(fake.ps);
+    const next = await eventually(() => polls()[1], Boolean);
+    reader.stdout.write(log(111, "before ps failure"));
+    await eventually(hub.state, shot => shot.entries.length === 1);
+    next!.close("", 1);
+    const fallback = await eventually(() => polls()[2], Boolean);
+    expect(fallback!.args).toEqual(["-s", "SERIAL", "shell", "ps"]);
+    reader.stdout.write("late continuation\n" + log(111, "during fallback"));
+    const shot = await eventually(hub.state, current => current.entries.length === 3);
+    expect(shot.state).toMatchObject({ status: "running", pids: [] });
+    expect(shot.entries.map(entry => [entry.processName, entry.packageName])).toEqual([
+      ["org.example", undefined], ["org.example", undefined], [undefined, undefined],
+    ]);
+    fallback!.close("", 1);
+    await eventually(() => polls()[3], Boolean);
+    reader.close(log(999, "reader closed"));
+    const failed = await eventually(hub.state, current => current.state.status === "error");
+    expect(failed.entries.at(-1)?.text).toBe("reader closed");
+    expect((await hub.request("/logcat/start", device)).status).toBe(409);
+    expect((await hub.snapshot(hub.request("/logcat/stop", identity(running)))).state.sourceKind).toBe("device");
+  });
+
+  test("симулятор без цели не запрашивает пакеты, перепроверяет transport и не подхватывает новый PID", async () => {
+    for (const changed of [false, true]) {
+      const fake = new FakeAdb();
+      fake.devices = "List of devices attached\nSERIAL device product:simulator_demo device:simulator transport_id:42\n";
+      fake.hold = args => args.includes("jdwp");
+      const hub = await serveLogcat(fake, 10);
+      const start = hub.snapshot(hub.request("/logcat/start", device));
+      const jdwp = await eventually(() => fake.held.find(proc => proc.args.includes("jdwp")), Boolean);
+      expect(jdwp!.args).toEqual(["-t", "42", "jdwp"]);
+      if (changed) fake.devices = fake.devices.replace("transport_id:42", "transport_id:43");
+      jdwp!.stdout.write("111\n");
+      const running = await start;
+      expect(running.state).toMatchObject({ sourceKind: "simulator", serial: "SERIAL", packageName: null });
+      expect(fake.calls.filter(args => args[0] === "devices")).toHaveLength(2);
+      expect(fake.calls.some(args => args.includes("packages"))).toBe(false);
+      const reader = fake.held.find(proc => proc.args.includes("logcat"));
+      if (changed) {
+        expect(running.state).toMatchObject({ status: "error", message: TRANSPORT_TARGET_CHANGED });
+        expect(reader).toBeUndefined();
+      } else {
+        expect(running.state).toMatchObject({ status: "running", pids: [111] });
+        expect(reader!.args).toEqual(["-t", "42", "logcat", "-v", "threadtime", "-T", "1"]);
+        reader!.stdout.write(log(111, "old JVM") + log(222, "new JVM"));
+        const shot = await eventually(hub.state, current => current.entries.length > 0);
+        expect(shot.entries.map(entry => [entry.text, entry.processName, entry.packageName])).toEqual([["old JVM", undefined, undefined]]);
+        expect(fake.calls.some(args => args.includes("ps"))).toBe(false);
+        expect(fake.calls.filter(args => args.includes("jdwp"))).toHaveLength(1);
+        expect((await hub.snapshot(hub.request("/logcat/stop", identity(shot)))).state.sourceKind).toBe("simulator");
+      }
+    }
+  });
+
   test("симулятор использует закреплённый transport и только JDWP PID", async () => {
     const fake = new FakeAdb();
     fake.devices = "List of devices attached\nSERIAL device product:simulator_demo model:Virtual device:simulator transport_id:42\n";
@@ -877,6 +995,7 @@ describe("Захват Logcat в HTTP-сервисе", () => {
     const running = await start;
     expect(jdwp!.signals).toContain("SIGTERM");
     expect(running.state.pids).toEqual([111]);
+    expect(running.state).toMatchObject({ sourceKind: "app", packageName: "org.example" });
     const reader = fake.held.find(proc => proc.args.includes("logcat"))!;
     expect(reader.args).toEqual(["-t", "42", "logcat", "-v", "threadtime", "-T", "1"]);
     expect(fake.calls.filter(args => args.includes("packages"))).toEqual([
@@ -885,7 +1004,7 @@ describe("Захват Logcat в HTTP-сервисе", () => {
     ]);
     reader.stdout.write(log(999, "wrong") + log(111, "right"));
     const shot = await eventually(hub.state, current => current.entries.length > 0);
-    expect(shot.entries.map(entry => [entry.processName, entry.text])).toEqual([["org.example", "right"]]);
+    expect(shot.entries.map(entry => [entry.processName, entry.packageName, entry.text])).toEqual([["org.example", undefined, "right"]]);
     await Bun.sleep(35);
     expect(fake.calls.some(args => args.includes("ps"))).toBe(false);
   });
@@ -1048,8 +1167,8 @@ describe("Захват Logcat в HTTP-сервисе", () => {
       expect(identity(shot)).toEqual(identity(running));
       expect(shot.state.serial).toBe(target.serial);
       expect(shot.state.packageName).toBe(target.packageName);
-      expect(shot.entries.map(entry => [entry.processName, entry.text])).toEqual([
-        ["org.example", "before restart"], ["org.example:worker", "after restart"],
+      expect(shot.entries.map(entry => [entry.processName, entry.packageName, entry.text])).toEqual([
+        ["org.example", "org.example", "before restart"], ["org.example:worker", "org.example", "after restart"],
       ]);
       expect(fake.calls.flatMap((args, i) => args.includes("ps") || args.includes("logcat") ? [[fake.files[i], args[1]]] : [])
         .every(([file, serial]) => file === firstFile && serial === target.serial)).toBe(true);

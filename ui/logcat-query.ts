@@ -48,17 +48,19 @@ type Check = (entry: LogEntry) => boolean;
 type Term = { check: Check; group?: string; text?: string; empty?: boolean };
 
 function term(raw: string): Term {
-  const field = /^(-?)(tag|message|process):(.*)$/i.exec(raw);
+  const field = /^(-?)(tag|message|process|package):(.*)$/i.exec(raw);
   if (field) {
-    const value = tagValue(field[3]!).toLowerCase();
+    const value = tagValue(field[3]!);
     if (!value) return { check: () => true, empty: true };
     const key = field[2]!.toLowerCase();
     const negative = field[1] === '-';
+    const normalizedValue = key === 'package' ? value : value.toLowerCase();
     return {
       group: negative ? undefined : key,
       check: (entry) => {
+        if (key === 'package') return (entry.packageName === normalizedValue) !== negative;
         const source = key === 'tag' ? entry.tag : key === 'message' ? entry.text : entry.processName;
-        return (source?.toLowerCase().includes(value) ?? false) !== negative;
+        return (source?.toLowerCase().includes(normalizedValue) ?? false) !== negative;
       },
     };
   }
@@ -167,25 +169,25 @@ export function compileQuery(query: string): Check {
     checks.every((check) => check(entry)) && groupedChecks.every((group) => group.some((check) => check(entry)));
 }
 
-// Replace the complete tag or level token at the caret, preserving surrounding text; no space is added.
+// Replace the complete field or level token at the caret, preserving surrounding text; no space is added.
 export function querySuggestions(query: string, caret: number, entries: readonly LogEntry[]): Suggestion[] {
   const position = Number.isFinite(caret) ? Math.max(0, Math.min(query.length, Math.trunc(caret))) : 0;
   const token = tokens(query).find((item) => position >= item.start && position <= item.end);
   if (!token) return [];
-  const match = /^(-?(?:tag|process):|level:|is:)(.*)$/i.exec(token.raw);
+  const match = /^(-?(?:tag|process|package):|level:|is:)(.*)$/i.exec(token.raw);
   if (!match || position < token.start + match[1]!.length) return [];
   const keyName = match[1]!.toLowerCase();
-  const isField = keyName.includes('tag:') || keyName.includes('process:');
+  const isField = keyName.includes('tag:') || keyName.includes('process:') || keyName.includes('package:');
   const partial = query.slice(token.start + match[1]!.length, position);
   const prefix = (isField ? tagValue(partial) : partial).toLowerCase();
   const labels = isField
-    ? [...new Set(entries.map((entry) => keyName.includes('tag:') ? entry.tag : entry.processName).filter((value): value is string => !!value && value.toLowerCase().includes(prefix)))]
+    ? [...new Set(entries.map((entry) => keyName.includes('tag:') ? entry.tag : keyName.includes('process:') ? entry.processName : entry.packageName).filter((value): value is string => !!value && value.toLowerCase().includes(prefix)))]
     : (keyName === 'is:' ? [...canonicalLevelNames, 'CRASH', 'STACKTRACE'] : canonicalLevelNames).filter((name) => name.toLowerCase().startsWith(prefix));
   if (isField) labels.sort((a, b) => a.toLowerCase().localeCompare(b.toLowerCase(), 'en') || a.localeCompare(b, 'en'));
   const seen = new Set<string>();
   const suggestions: Suggestion[] = [];
   for (const label of labels) {
-    const key = label.toLowerCase();
+    const key = keyName.includes('package:') ? label : label.toLowerCase();
     if (seen.has(key)) continue;
     seen.add(key);
     const value = isField && /[\s"\\()]/.test(label) ? `"${label.replace(/["\\]/g, '\\$&')}"` : label;

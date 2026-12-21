@@ -12,6 +12,10 @@ export class LogcatView {
   private readonly root = document.createElement('section');
   private readonly header = document.createElement('div');
   private readonly source = document.createElement('div');
+  private readonly deviceMode = document.createElement('input');
+  private readonly appMode = document.createElement('input');
+  private readonly deviceModeLabel = document.createElement('span');
+  private readonly hint = document.createElement('p');
   private readonly message = document.createElement('div');
   private readonly filter = document.createElement('input');
   private readonly suggestions = document.createElement('div');
@@ -40,6 +44,7 @@ export class LogcatView {
   private suggestionIndex = -1;
   private dismissed = false;
   private target: HubState;
+  private captureMode: 'app' | 'device' | null = null;
 
   constructor(private readonly host: HostClient, target: HubState, back: () => void, storageAvailable: boolean) {
     this.target = target;
@@ -52,9 +57,26 @@ export class LogcatView {
     const heading = document.createElement('h1'); heading.textContent = 'Logcat';
     title.append(heading);
     this.source.className = 'logcat-source';
+    const mode = document.createElement('fieldset'); mode.className = 'logcat-mode';
+    const modeLabel = document.createElement('legend'); modeLabel.textContent = 'Capture';
+    const choices = document.createElement('div'); choices.className = 'logcat-mode-choices';
+    this.deviceModeLabel.textContent = 'Device logs';
+    const appModeLabel = document.createElement('span'); appModeLabel.textContent = 'Selected app';
+    for (const [input, value, text] of [
+      [this.deviceMode, 'device', this.deviceModeLabel],
+      [this.appMode, 'app', appModeLabel],
+    ] as const) {
+      const option = document.createElement('label'); option.className = 'logcat-mode-option';
+      input.type = 'radio'; input.name = 'logcat-capture-mode'; input.value = value;
+      input.addEventListener('change', () => {
+        if (input.checked) { this.captureMode = value; this.paintHeader(); }
+      });
+      option.append(input, text); choices.append(option);
+    }
+    mode.append(modeLabel, choices);
     this.controls.className = 'logcat-actions';
     this.message.className = 'logcat-message'; this.message.setAttribute('role', 'status');
-    this.header.append(title, this.source, this.controls, this.message);
+    this.header.append(title, mode, this.source, this.controls, this.message);
 
     const filterArea = document.createElement('div'); filterArea.className = 'logcat-filter';
     const filterWrap = document.createElement('div'); filterWrap.className = 'logcat-filter-wrap';
@@ -70,9 +92,8 @@ export class LogcatView {
     this.favorites.setAttribute('aria-label', 'Favorite filters'); this.favorites.className = 'logcat-select';
     this.favoriteButton.type = 'button'; this.favoriteButton.className = 'logcat-favorite';
     favoriteTools.append(this.favorites, this.favoriteButton);
-    const hint = document.createElement('p'); hint.className = 'logcat-hint';
-    hint.textContent = 'Try tag:, -message:, process:, level: or is:. Combine with & or |.';
-    filterArea.append(filterWrap, favoriteTools, hint);
+    this.hint.className = 'logcat-hint';
+    filterArea.append(filterWrap, favoriteTools, this.hint);
     this.counts.className = 'logcat-counts';
     this.logs.className = 'logcat-entries'; this.logs.tabIndex = 0; this.logs.setAttribute('aria-label', 'Logcat entries');
     this.root.append(this.header, filterArea, this.counts, this.logs);
@@ -171,28 +192,56 @@ export class LogcatView {
     const state = this.model.state;
     const active = state && ['starting', 'running', 'stopping'].includes(state.status);
     const current = this.target;
-    const valid = !!current.project && !current.projectLoading && !!current.target && current.targetAvailable && !current.loadingDevices && !current.loadingPackages && !current.saving;
-    const source = state?.serial && state.packageName ? `${state.packageName} · ${state.serial}` : 'No capture source';
-    const status = !state ? (this.error ? 'Unavailable' : 'Loading capture…') : state.status === 'running' ? (state.pids.length ? 'Capturing' : 'Waiting for process') : ({ starting: 'Starting…', stopping: 'Stopping…', idle: 'Stopped', error: 'Error' } as const)[state.status];
+    if (!current.target && this.captureMode === 'app') this.captureMode = null;
+    const mode = active ? (state.sourceKind === 'app' ? 'app' : 'device') : (this.captureMode ?? (current.target ? 'app' : 'device'));
+    const selectedDevice = current.devices.find((device) => device.serial === current.selectedSerial);
+    const deviceLabel = active && state?.sourceKind !== 'app'
+      ? (state?.sourceKind === 'simulator' ? 'Simulator logs' : 'Device logs')
+      : (selectedDevice?.simulator ? 'Simulator logs' : 'Device logs');
+    this.deviceModeLabel.textContent = deviceLabel;
+    this.deviceMode.checked = mode === 'device';
+    this.appMode.checked = mode === 'app';
+    this.deviceMode.disabled = current.projectLoading || !!active || this.busy;
+    this.appMode.disabled = current.projectLoading || !!active || this.busy || !current.target;
+    const appValid = !!current.project && !current.projectLoading && !!current.target && current.targetAvailable && !current.loadingDevices && !current.loadingPackages && !current.saving;
+    const deviceValid = !current.projectLoading && !current.loadingDevices && !current.adbRecovery && !!current.selectedSerial && selectedDevice?.state === 'device';
+    const valid = mode === 'app' ? appValid : deviceValid;
+    const sourceName = state?.sourceKind === 'app' ? state.packageName : state?.sourceKind === 'simulator' ? 'Simulator logs' : state?.sourceKind === 'device' ? 'Device logs' : null;
+    const source = state?.serial && sourceName ? `${sourceName} · ${state.serial}` : 'No capture source';
+    const status = !state ? (this.error ? 'Unavailable' : 'Loading capture…') : state.status === 'running' ? (state.sourceKind !== 'app' || state.pids.length ? 'Capturing' : 'Waiting for process') : ({ starting: 'Starting…', stopping: 'Stopping…', idle: 'Stopped', error: 'Error' } as const)[state.status];
     this.source.replaceChildren();
-    const title = document.createElement('strong'); title.textContent = source; title.title = source;
+    const title = document.createElement('strong'); title.textContent = state?.serial ? `Capture source: ${source}` : source; title.title = title.textContent;
     const label = document.createElement('span'); label.className = `logcat-state${active ? ' live' : ''}`; label.textContent = status;
     this.source.append(title, label);
-    if (active && (!current.project || current.projectLoading || !current.target || state?.serial !== current.target.serial || state.packageName !== current.target.packageName)) {
+    if (active && state?.sourceKind === 'app' && (!current.project || current.projectLoading || !current.target || state.serial !== current.target.serial || state.packageName !== current.target.packageName)) {
       const mismatch = document.createElement('div'); mismatch.className = 'logcat-mismatch';
       mismatch.textContent = current.project && !current.projectLoading && current.target
         ? `Current target: ${current.target.packageName} · ${current.target.serial}`
         : 'Current target is unavailable. Capture continues on the source above.';
       this.source.append(mismatch);
-    } else if (!active && valid && current.target && (state?.serial !== current.target.serial || state.packageName !== current.target.packageName)) {
+    }
+    if (!active && valid) {
       const nextTarget = document.createElement('div'); nextTarget.className = 'logcat-next-target';
-      nextTarget.textContent = `Start will capture: ${current.target.packageName} · ${current.target.serial}`;
+      nextTarget.textContent = mode === 'app' && current.target
+        ? `Start will capture: ${current.target.packageName} · ${current.target.serial}`
+        : `Start will capture: ${deviceLabel} · ${current.selectedSerial}`;
       this.source.append(nextTarget);
     }
+    const simulatorLogs = state?.serial ? state.sourceKind === 'simulator' : mode === 'device' && !!selectedDevice?.simulator;
+    this.hint.textContent = simulatorLogs
+      ? 'Try tag:, level: or text for Simulator logs. package: cannot match Simulator entries. Combine with & or |.'
+      : 'Try tag:, -message:, process:, package:, level: or is:. package: matches only when known. Combine with & or |.';
     const start = this.makeButton('Start', () => {
       const now = this.target;
-      if (!now.project || now.projectLoading || !now.target || !now.targetAvailable || now.loadingDevices || now.loadingPackages || now.saving) return;
-      void this.sync('start', { serial: now.target.serial, packageName: now.target.packageName });
+      if (mode === 'app') {
+        if (!now.project || now.projectLoading || !now.target || !now.targetAvailable || now.loadingDevices || now.loadingPackages || now.saving) return;
+        this.captureMode = mode;
+        void this.sync('start', { serial: now.target.serial, packageName: now.target.packageName, mode: 'app' });
+      } else {
+        if (now.projectLoading || now.loadingDevices || now.adbRecovery || !now.selectedSerial || !now.devices.some(device => device.serial === now.selectedSerial && device.state === 'device')) return;
+        this.captureMode = mode;
+        void this.sync('start', { serial: now.selectedSerial, mode: 'device' });
+      }
     }, this.busy || !state || !!active || state.status === 'error' || !valid, true);
     const stop = this.makeButton('Stop', () => {
       const shown = this.model.state;
@@ -221,7 +270,7 @@ export class LogcatView {
     }
     const normalMessages = ['Capture has not started.', 'Capture started.', 'Capture stopped.', 'Stopping capture…', 'Waiting for app processes…'];
     const stateMessage = state?.message && !normalMessages.includes(state.message) ? state.message : '';
-    this.message.textContent = this.notice || stateMessage || (!valid && !active ? 'Choose an available target before starting capture.' : '');
+    this.message.textContent = this.notice || stateMessage || (!valid && !active ? (mode === 'app' ? 'Choose an available target before starting capture.' : 'Choose an online device before starting capture.') : '');
     this.message.classList.toggle('error', this.error || state?.status === 'error');
   }
 
@@ -251,7 +300,9 @@ export class LogcatView {
     if (!matches.length) { const empty = document.createElement('p'); empty.className = 'logcat-empty'; empty.textContent = this.model.entries.length ? 'No entries match this filter.' : 'Entries appear here after capture starts. Logs remain local and may contain personal data.'; fragment.append(empty); }
     for (const entry of matches.slice(-500)) {
       const row = document.createElement('div'); row.className = `logcat-line level-${entry.level}`;
-      for (const text of [entry.time, entry.level, entry.tag, entry.text + (entry.truncated ? ' … [truncated]' : '')]) { const part = document.createElement('span'); part.textContent = text; row.append(part); }
+      const metadata = state?.sourceKind === 'device' || state?.sourceKind === 'simulator'
+        ? ` · PID ${entry.pid} · ${entry.processName || 'Process name unknown'}` : '';
+      for (const text of [entry.time, entry.level, entry.tag, entry.text + (entry.truncated ? ' … [truncated]' : '') + metadata]) { const part = document.createElement('span'); part.textContent = text; row.append(part); }
       fragment.append(row);
     }
     const scroll = this.logs.scrollTop;

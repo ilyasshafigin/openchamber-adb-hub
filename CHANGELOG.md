@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.8.0]
+
+### Added
+
+- Capture Logcat without selecting an app via **Device logs** or **Simulator logs**.
+- Filter by exact package name with `package:` when the package is known.
+
 ## [0.7.1]
 
 ### Changed

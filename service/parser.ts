@@ -7,7 +7,12 @@ export class ThreadtimeParser {
   private overflow = false;
   private pending: Omit<LogEntry, "seq" | "runId"> | undefined;
   private context: Omit<LogEntry, "seq" | "runId" | "text" | "truncated"> | undefined;
-  constructor(private accept: (pid: number) => boolean, private emit: (entry: Omit<LogEntry, "seq" | "runId">) => void, private processName: (pid: number) => string | undefined = () => undefined) {}
+  constructor(
+    private accept: (pid: number) => boolean,
+    private emit: (entry: Omit<LogEntry, "seq" | "runId">) => void,
+    private processName: (pid: number) => string | undefined = () => undefined,
+    private packageName: (pid: number, processName: string | undefined) => string | undefined = () => undefined,
+  ) {}
   write(chunk: Buffer | string) {
     const text = typeof chunk === "string" ? chunk : this.decoder.write(chunk);
     for (const char of text) {
@@ -24,17 +29,19 @@ export class ThreadtimeParser {
       this.context = undefined;
       const pid = Number(match[2]);
       const tid = Number(match[3]);
-      const accepted = Number.isSafeInteger(tid) && this.accept(pid);
+      const accepted = Number.isSafeInteger(pid) && Number.isSafeInteger(tid) && this.accept(pid);
       const processName = accepted ? this.processName(pid) : undefined;
+      const packageName = accepted ? this.packageName(pid, processName) : undefined;
       if (accepted) this.pending = {
         time: match[1]!, pid, tid,
         ...(processName !== undefined && processName.length <= LIMITS.processNameChars ? { processName } : {}),
+        ...(packageName !== undefined && packageName.length <= LIMITS.packageNameChars ? { packageName } : {}),
         level: (match[4] === "A" ? "F" : match[4]) as Level,
         tag: match[5]!.slice(0, 256), text: match[6]!, truncated: this.overflow || match[5]!.length > 256,
       };
       if (this.pending) {
-        const { time, pid, tid, level, tag, processName } = this.pending;
-        this.context = { time, pid, tid, level, tag, ...(processName !== undefined ? { processName } : {}) };
+        const { text: _text, truncated: _truncated, ...context } = this.pending;
+        this.context = context;
       }
     } else if (!line.startsWith("---------")) {
       if (this.pending) {
@@ -52,7 +59,7 @@ export class ThreadtimeParser {
   end() { this.write(this.decoder.end()); if (this.line || this.overflow) this.consume(); this.flush(); }
 }
 
-export function parseProcesses(output: string, packageName: string): Map<number, string | undefined> {
+export function parseProcesses(output: string, packageName?: string): Map<number, string | undefined> {
   const lines = output.trim().split(/\r?\n/);
   const header = lines.shift()?.trim().split(/\s+/) ?? [];
   const pid = header.indexOf("PID");
@@ -63,10 +70,29 @@ export function parseProcesses(output: string, packageName: string): Map<number,
     const fields = line.trim().split(/\s+/);
     const processName = fields[name] ?? "";
     const value = Number(fields[pid]);
-    if ((processName === packageName || processName.startsWith(packageName + ":")) && Number.isSafeInteger(value) && value > 0 && !processes.has(value)) {
+    if (processName && (packageName === undefined || processName === packageName || processName.startsWith(packageName + ":")) &&
+        Number.isSafeInteger(value) && value > 0 && !processes.has(value)) {
       processes.set(value, processName.length <= LIMITS.processNameChars ? processName : undefined);
     }
     if (processes.size > 1024) throw new Error("ps process limit");
   }
   return new Map([...processes].sort(([a], [b]) => a - b));
+}
+
+export function parseLogcatPackages(output: string): Set<string> {
+  const packages = new Set<string>();
+  for (const line of output.split(/\r?\n/)) {
+    if (!line.startsWith("package:")) continue;
+    const name = line.slice(8).trim();
+    if (name.length <= LIMITS.packageNameChars && /^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*$/.test(name)) packages.add(name);
+  }
+  return packages;
+}
+
+export function processPackage(processName: string | undefined, packages: Set<string>): string | undefined {
+  if (!processName) return;
+  const separator = processName.indexOf(":");
+  if (separator >= 0 && !/^[A-Za-z_][A-Za-z0-9_.]*$/.test(processName.slice(separator + 1))) return;
+  const candidate = separator < 0 ? processName : processName.slice(0, separator);
+  return packages.has(candidate) ? candidate : undefined;
 }

@@ -9,11 +9,13 @@ function isEntry(v: unknown): v is LogEntry {
   return object(v) && integer(v.seq) && integer(v.runId) && integer(v.pid) && integer(v.tid)
     && typeof v.time === 'string' && typeof v.tag === 'string' && typeof v.text === 'string'
     && (!('processName' in v) || (typeof v.processName === 'string' && v.processName.length <= LIMITS.processNameChars))
+    && (!('packageName' in v) || (typeof v.packageName === 'string' && v.packageName.length <= LIMITS.packageNameChars))
     && typeof v.level === 'string' && levels.includes(v.level as Level) && typeof v.truncated === 'boolean';
 }
 function isState(v: unknown): v is CaptureState {
   return object(v) && typeof v.instanceId === 'string' && integer(v.runId) && integer(v.revision)
     && ['idle', 'starting', 'running', 'stopping', 'error'].includes(String(v.status))
+    && (v.sourceKind === null || v.sourceKind === 'app' || v.sourceKind === 'device' || v.sourceKind === 'simulator')
     && (v.serial === null || typeof v.serial === 'string') && (v.packageName === null || typeof v.packageName === 'string')
     && Array.isArray(v.pids) && v.pids.every(integer) && typeof v.message === 'string'
     && integer(v.lastSeq) && integer(v.clearedThroughSeq) && object(v.dropped)
@@ -70,11 +72,11 @@ export class LogModel {
       if (entry.seq > state.clearedThroughSeq && entry.runId === state.runId) map.set(entry.seq, entry);
     }
     const sorted = [...map.values()].sort((a, b) => a.seq - b.seq);
-    let chars = sorted.reduce((n, entry) => n + entry.text.length + entry.tag.length + entry.time.length + (entry.processName?.length ?? 0), 0);
+    let chars = sorted.reduce((n, entry) => n + entry.text.length + entry.tag.length + entry.time.length + (entry.processName?.length ?? 0) + (entry.packageName?.length ?? 0), 0);
     let start = 0;
     while (start < sorted.length && (sorted.length - start > LIMITS.bufferEntries || chars > LIMITS.bufferChars)) {
       const entry = sorted[start++]!;
-      chars -= entry.text.length + entry.tag.length + entry.time.length + (entry.processName?.length ?? 0);
+      chars -= entry.text.length + entry.tag.length + entry.time.length + (entry.processName?.length ?? 0) + (entry.packageName?.length ?? 0);
     }
     this.localDropped += start;
     this.entries = sorted.slice(start);

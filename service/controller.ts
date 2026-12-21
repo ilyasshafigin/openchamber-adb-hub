@@ -159,30 +159,31 @@ export class Controller {
     await this.requireInstalled(target.serial, target.packageName, file);
     return file;
   }
-  async captureSource(target: Target): Promise<{ file: string; transportId?: string }> {
+  async captureSource(target: { serial: string; packageName: string | null }): Promise<{ file: string; transportId?: string }> {
     const { file, output } = await this.commands.runSelected(["devices", "-l"]);
     const rows = this.parseDevices(output);
     const matches = rows.filter(row => row.device.serial === target.serial);
     const row = matches[0];
+    if (matches.length > 1) throw new SafeError(TRANSPORT_TARGET_CHANGED);
     if (!row || row.device.state !== "device") throw new SafeError("Device is not ready.");
     if (!row.simulator) {
-      await this.requireInstalled(target.serial, target.packageName, file);
+      if (target.packageName !== null) await this.requireInstalled(target.serial, target.packageName, file);
       return { file };
     }
     const id = row.transportId;
-    if (matches.length !== 1 || !isTransportId(id) || rows.some(other => other !== row && other.transportId === id)) {
+    if (!isTransportId(id) || rows.some(other => other !== row && other.transportId === id)) {
       throw new SafeError(TRANSPORT_TARGET_CHANGED);
     }
-    await this.requireCapturePackage(file, id, target.packageName);
+    if (target.packageName !== null) await this.requireCapturePackage(file, id, target.packageName);
     return { file, transportId: id };
   }
-  async verifySimulatorCapture(target: Target, file: string, transportId: string) {
+  async verifySimulatorCapture(target: { serial: string; packageName: string | null }, file: string, transportId: string) {
     const rows = this.parseDevices(await this.commands.run(["devices", "-l"], file));
     const matches = rows.filter(row => row.device.serial === target.serial);
     const row = matches[0];
     if (matches.length !== 1 || !row?.simulator || row.device.state !== "device" || row.transportId !== transportId ||
         rows.some(other => other !== row && other.transportId === transportId)) throw new SafeError(TRANSPORT_TARGET_CHANGED);
-    await this.requireCapturePackage(file, transportId, target.packageName);
+    if (target.packageName !== null) await this.requireCapturePackage(file, transportId, target.packageName);
   }
   private async requireCapturePackage(file: string, transportId: string, pkg: string) {
     const output = await this.commands.run(["-t", transportId, "shell", "pm", "list", "packages", "-3"], file);

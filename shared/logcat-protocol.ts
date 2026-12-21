@@ -2,6 +2,7 @@ export const TOPIC = 'logcat.batch';
 export const LIMITS = {
   entryChars: 8_000,
   processNameChars: 256,
+  packageNameChars: 255,
   bufferEntries: 5_000,
   bufferChars: 2_000_000,
   eventChars: 40_000,
@@ -19,6 +20,7 @@ export interface LogEntry {
   time: string;
   pid: number;
   processName?: string;
+  packageName?: string;
   tid: number;
   level: Level;
   tag: string;
@@ -34,6 +36,7 @@ export interface CaptureIdentity {
 export interface CaptureState extends CaptureIdentity {
   revision: number;
   status: 'idle' | 'starting' | 'running' | 'stopping' | 'error';
+  sourceKind: 'app' | 'device' | 'simulator' | null;
   serial: string | null;
   packageName: string | null;
   pids: number[];

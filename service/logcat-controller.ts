@@ -1,18 +1,18 @@
 import { randomUUID } from "node:crypto";
 import { LIMITS, TOPIC, type Batch, type CaptureIdentity, type CaptureState, type LogEntry, type Snapshot } from "../shared/logcat-protocol";
-import type { Target } from "../shared/protocol";
 import { CaptureCommands } from "./capture-executor";
 import { packageName, serial } from "./controller";
 import { SafeError, type Executor } from "./executor";
-import { parseProcesses, ThreadtimeParser } from "./parser";
+import { parseLogcatPackages, parseProcesses, processPackage, ThreadtimeParser } from "./parser";
 
 export class CaptureConflict extends SafeError {}
 
-interface Source extends Target { file: string; transportId?: string }
+interface CaptureTarget { serial: string; packageName: string | null }
+interface Source extends CaptureTarget { file: string; transportId?: string }
 interface Options {
   executor: Executor;
-  captureSource: (target: Target) => Promise<{ file: string; transportId?: string }>;
-  verifySimulatorCapture: (target: Target, file: string, transportId: string) => Promise<void>;
+  captureSource: (target: CaptureTarget) => Promise<{ file: string; transportId?: string }>;
+  verifySimulatorCapture: (target: CaptureTarget, file: string, transportId: string) => Promise<void>;
   emit: (topic: string, batch: Batch) => Promise<unknown>;
   pollMs?: number;
 }
@@ -37,9 +37,10 @@ export class LogcatController {
   private lastEmit = 0;
   private parser?: ThreadtimeParser;
   private processes = new Map<number, string | undefined>();
+  private packages = new Set<string>();
   private state: CaptureState = {
     instanceId: randomUUID(), runId: 0, revision: 0, status: "idle",
-    serial: null, packageName: null, pids: [], message: "Capture has not started.",
+    sourceKind: null, serial: null, packageName: null, pids: [], message: "Capture has not started.",
     lastSeq: 0, clearedThroughSeq: 0, dropped: { buffer: 0, delivery: 0, truncated: 0 },
   };
 
@@ -93,7 +94,9 @@ export class LogcatController {
       this.schedule(delay);
     }
   }
-  private cost(entry: LogEntry) { return entry.text.length + entry.tag.length + entry.time.length + (entry.processName?.length ?? 0) + 100; }
+  private cost(entry: LogEntry) {
+    return entry.text.length + entry.tag.length + entry.time.length + (entry.processName?.length ?? 0) + (entry.packageName?.length ?? 0) + 100;
+  }
   private append(data: Omit<LogEntry, "seq" | "runId">, epoch: number) {
     if (epoch !== this.epoch || this.closed) return;
     const entry: LogEntry = { ...data, seq: ++this.state.lastSeq, runId: this.state.runId };
@@ -121,7 +124,7 @@ export class LogcatController {
     ++this.epoch;
     clearTimeout(this.pollTimer); clearTimeout(this.flushTimer);
     this.parser = undefined;
-    this.processes.clear(); this.state.pids = [];
+    this.processes.clear(); this.packages.clear(); this.state.pids = [];
   }
   private cleanUp() {
     return this.cleanup ??= this.commands.stopAll().finally(() => { this.cleanup = undefined; });
@@ -140,22 +143,25 @@ export class LogcatController {
     }
     return this.snapshot();
   }
-  async start(target: { serial: unknown; packageName: unknown }) {
+  async start(target: { serial: unknown; mode: unknown; packageName: unknown }) {
     if (this.closed) throw new SafeError("The service has stopped.");
     if (this.state.status === "error") throw new CaptureConflict("Stop the failed capture before starting again.");
     if (this.validating || this.cleanup || this.state.status !== "idle") {
       throw new CaptureConflict("A capture is already active or stopping.");
     }
-    const selected = { serial: serial(target.serial), packageName: packageName(target.packageName) };
+    if (target.mode !== undefined && target.mode !== "app" && target.mode !== "device") throw new SafeError("Invalid capture mode.");
+    const selected = { serial: serial(target.serial), packageName: target.mode === "device" ? null : packageName(target.packageName) };
     this.validating = true;
     let source: Source;
     try { source = { ...selected, ...await this.options.captureSource(selected) }; }
     finally { this.validating = false; }
     if (this.closed) throw new SafeError("The service has stopped.");
+    const sourceKind = source.packageName !== null ? "app" : source.transportId ? "simulator" : "device";
+    const entireDevice = sourceKind === "device";
     const epoch = ++this.epoch;
     this.resetBuffer();
     Object.assign(this.state, selected, {
-      runId: this.state.runId + 1, status: "starting", pids: [], message: WAITING,
+      runId: this.state.runId + 1, sourceKind, status: "starting", pids: [], message: sourceKind === "app" ? WAITING : "Starting capture…",
       lastSeq: 0, clearedThroughSeq: 0, dropped: { buffer: 0, delivery: 0, truncated: 0 },
     });
     this.changed();
@@ -165,12 +171,17 @@ export class LogcatController {
         if (epoch !== this.epoch) return this.snapshot();
         await this.options.verifySimulatorCapture(source, source.file, source.transportId);
         if (epoch !== this.epoch) return this.snapshot();
-        this.processes = new Map([[pid, source.packageName]]);
+        this.processes = new Map([[pid, source.packageName ?? undefined]]);
         this.state.pids = [pid]; this.state.message = "Capture started. Stop and Start capture after the simulator app restarts.";
-      } else await this.poll(source, epoch);
+      } else if (!entireDevice) await this.poll(source, epoch);
       if (epoch !== this.epoch) return this.snapshot();
       const child = this.commands.spawn(source.file, [source.transportId ? "-t" : "-s", source.transportId ?? source.serial, "logcat", "-v", "threadtime", "-T", "1"]);
-      const parser = new ThreadtimeParser(pid => this.processes.has(pid), entry => this.append(entry, epoch), pid => this.processes.get(pid));
+      const parser = new ThreadtimeParser(
+        pid => entireDevice || this.processes.has(pid),
+        entry => this.append(entry, epoch),
+        pid => this.processes.get(pid),
+        (_, name) => source.transportId ? undefined : source.packageName ?? processPackage(name, this.packages),
+      );
       this.parser = parser;
       child.stdout.on("data", (chunk: Buffer) => { if (epoch === this.epoch) parser.write(chunk); });
       child.stderr.resume();
@@ -180,37 +191,54 @@ export class LogcatController {
         parser.end();
         void this.fail(epoch, "Logcat reading stopped. Check the connection and restart capture.");
       });
-      this.state.status = "running"; this.changed();
+      this.state.status = "running";
+      if (entireDevice) this.state.message = "Capture started.";
+      this.changed();
       const flush = () => { if (epoch !== this.epoch) return; parser.flush(); this.flushTimer = setTimeout(flush, 200); };
       this.flushTimer = setTimeout(flush, 200);
-      if (!source.transportId) this.schedulePoll(source, epoch);
+      if (entireDevice) {
+        void this.loadPackages(source, epoch);
+        void this.pollAgain(source, epoch);
+      } else if (!source.transportId) this.schedulePoll(source, epoch);
     } catch (error) { await this.fail(epoch, this.processFailure(error)); }
     return this.snapshot();
+  }
+  private async loadPackages(source: Source, epoch: number) {
+    try {
+      const output = await this.commands.run(source.file, ["-s", source.serial, "shell", "pm", "list", "packages"]);
+      if (epoch === this.epoch) this.packages = parseLogcatPackages(output);
+    } catch { /* Devices can expose logs without exposing package metadata. */ }
   }
   private async poll(source: Source, epoch: number) {
     const args = ["-s", source.serial, "shell", "ps"];
     let processes: Map<number, string | undefined>;
-    try { processes = parseProcesses(await this.commands.run(source.file, [...args, "-A"]), source.packageName); }
+    try { processes = parseProcesses(await this.commands.run(source.file, [...args, "-A"]), source.packageName ?? undefined); }
     catch {
       if (epoch !== this.epoch) return;
-      this.state.pids = []; this.processes.clear(); this.changed();
+      this.processes.clear();
+      if (source.packageName !== null) { this.state.pids = []; this.changed(); }
       // Некоторые старые версии Android не поддерживают -A.
-      processes = parseProcesses(await this.commands.run(source.file, args), source.packageName);
+      processes = parseProcesses(await this.commands.run(source.file, args), source.packageName ?? undefined);
     }
     if (epoch !== this.epoch) return;
+    this.processes = processes;
+    if (source.packageName === null) return;
     const pids = [...processes.keys()];
     const message = processes.size ? "Capture started." : WAITING;
     const changed = message !== this.state.message || pids.length !== this.state.pids.length || pids.some((pid, i) => pid !== this.state.pids[i]);
-    this.processes = processes;
     this.state.pids = pids; this.state.message = message;
     if (changed) this.changed();
   }
+  private async pollAgain(source: Source, epoch: number) {
+    if (epoch !== this.epoch) return;
+    try { await this.poll(source, epoch); }
+    catch (error) {
+      if (source.packageName !== null) { await this.fail(epoch, this.processFailure(error)); return; }
+    }
+    if (epoch === this.epoch) this.schedulePoll(source, epoch);
+  }
   private schedulePoll(source: Source, epoch: number) {
-    this.pollTimer = setTimeout(async () => {
-      if (epoch !== this.epoch) return;
-      try { await this.poll(source, epoch); if (epoch === this.epoch) this.schedulePoll(source, epoch); }
-      catch (error) { await this.fail(epoch, this.processFailure(error)); }
-    }, this.options.pollMs ?? 1000);
+    this.pollTimer = setTimeout(() => { void this.pollAgain(source, epoch); }, this.options.pollMs ?? 1000);
   }
   private processFailure(error: unknown) { return error instanceof SafeError ? error.message : "Could not get device processes."; }
   private async fail(epoch: number, message: string) {

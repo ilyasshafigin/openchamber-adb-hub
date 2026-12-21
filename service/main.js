@@ -1153,17 +1153,21 @@ class Controller {
     const rows = this.parseDevices(output);
     const matches = rows.filter((row2) => row2.device.serial === target.serial);
     const row = matches[0];
+    if (matches.length > 1)
+      throw new SafeError(TRANSPORT_TARGET_CHANGED);
     if (!row || row.device.state !== "device")
       throw new SafeError("Device is not ready.");
     if (!row.simulator) {
-      await this.requireInstalled(target.serial, target.packageName, file);
+      if (target.packageName !== null)
+        await this.requireInstalled(target.serial, target.packageName, file);
       return { file };
     }
     const id = row.transportId;
-    if (matches.length !== 1 || !isTransportId(id) || rows.some((other) => other !== row && other.transportId === id)) {
+    if (!isTransportId(id) || rows.some((other) => other !== row && other.transportId === id)) {
       throw new SafeError(TRANSPORT_TARGET_CHANGED);
     }
-    await this.requireCapturePackage(file, id, target.packageName);
+    if (target.packageName !== null)
+      await this.requireCapturePackage(file, id, target.packageName);
     return { file, transportId: id };
   }
   async verifySimulatorCapture(target, file, transportId) {
@@ -1172,7 +1176,8 @@ class Controller {
     const row = matches[0];
     if (matches.length !== 1 || !row?.simulator || row.device.state !== "device" || row.transportId !== transportId || rows.some((other) => other !== row && other.transportId === transportId))
       throw new SafeError(TRANSPORT_TARGET_CHANGED);
-    await this.requireCapturePackage(file, transportId, target.packageName);
+    if (target.packageName !== null)
+      await this.requireCapturePackage(file, transportId, target.packageName);
   }
   async requireCapturePackage(file, transportId, pkg) {
     const output = await this.commands.run(["-t", transportId, "shell", "pm", "list", "packages", "-3"], file);
@@ -1390,6 +1395,7 @@ var TOPIC = "logcat.batch";
 var LIMITS = {
   entryChars: 8000,
   processNameChars: 256,
+  packageNameChars: 255,
   bufferEntries: 5000,
   bufferChars: 2000000,
   eventChars: 40000,
@@ -1529,6 +1535,7 @@ class ThreadtimeParser {
   accept;
   emit;
   processName;
+  packageName;
   decoder = new StringDecoder("utf8");
   line = "";
   overflow = false;
@@ -1536,10 +1543,13 @@ class ThreadtimeParser {
   context;
   constructor(accept, emit, processName = () => {
     return;
+  }, packageName2 = () => {
+    return;
   }) {
     this.accept = accept;
     this.emit = emit;
     this.processName = processName;
+    this.packageName = packageName2;
   }
   write(chunk) {
     const text = typeof chunk === "string" ? chunk : this.decoder.write(chunk);
@@ -1561,22 +1571,24 @@ class ThreadtimeParser {
       this.context = undefined;
       const pid = Number(match[2]);
       const tid = Number(match[3]);
-      const accepted = Number.isSafeInteger(tid) && this.accept(pid);
+      const accepted = Number.isSafeInteger(pid) && Number.isSafeInteger(tid) && this.accept(pid);
       const processName = accepted ? this.processName(pid) : undefined;
+      const packageName2 = accepted ? this.packageName(pid, processName) : undefined;
       if (accepted)
         this.pending = {
           time: match[1],
           pid,
           tid,
           ...processName !== undefined && processName.length <= LIMITS.processNameChars ? { processName } : {},
+          ...packageName2 !== undefined && packageName2.length <= LIMITS.packageNameChars ? { packageName: packageName2 } : {},
           level: match[4] === "A" ? "F" : match[4],
           tag: match[5].slice(0, 256),
           text: match[6],
           truncated: this.overflow || match[5].length > 256
         };
       if (this.pending) {
-        const { time, pid: pid2, tid: tid2, level, tag, processName: processName2 } = this.pending;
-        this.context = { time, pid: pid2, tid: tid2, level, tag, ...processName2 !== undefined ? { processName: processName2 } : {} };
+        const { text: _text, truncated: _truncated, ...context } = this.pending;
+        this.context = context;
       }
     } else if (!line.startsWith("---------")) {
       if (this.pending) {
@@ -1624,13 +1636,33 @@ function parseProcesses(output, packageName2) {
     const fields = line.trim().split(/\s+/);
     const processName = fields[name] ?? "";
     const value = Number(fields[pid]);
-    if ((processName === packageName2 || processName.startsWith(packageName2 + ":")) && Number.isSafeInteger(value) && value > 0 && !processes.has(value)) {
+    if (processName && (packageName2 === undefined || processName === packageName2 || processName.startsWith(packageName2 + ":")) && Number.isSafeInteger(value) && value > 0 && !processes.has(value)) {
       processes.set(value, processName.length <= LIMITS.processNameChars ? processName : undefined);
     }
     if (processes.size > 1024)
       throw new Error("ps process limit");
   }
   return new Map([...processes].sort(([a], [b]) => a - b));
+}
+function parseLogcatPackages(output) {
+  const packages = new Set;
+  for (const line of output.split(/\r?\n/)) {
+    if (!line.startsWith("package:"))
+      continue;
+    const name = line.slice(8).trim();
+    if (name.length <= LIMITS.packageNameChars && /^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*$/.test(name))
+      packages.add(name);
+  }
+  return packages;
+}
+function processPackage(processName, packages) {
+  if (!processName)
+    return;
+  const separator = processName.indexOf(":");
+  if (separator >= 0 && !/^[A-Za-z_][A-Za-z0-9_.]*$/.test(processName.slice(separator + 1)))
+    return;
+  const candidate = separator < 0 ? processName : processName.slice(0, separator);
+  return packages.has(candidate) ? candidate : undefined;
 }
 
 // service/logcat-controller.ts
@@ -1657,11 +1689,13 @@ class LogcatController {
   lastEmit = 0;
   parser;
   processes = new Map;
+  packages = new Set;
   state = {
     instanceId: randomUUID3(),
     runId: 0,
     revision: 0,
     status: "idle",
+    sourceKind: null,
     serial: null,
     packageName: null,
     pids: [],
@@ -1747,7 +1781,7 @@ class LogcatController {
     }
   }
   cost(entry) {
-    return entry.text.length + entry.tag.length + entry.time.length + (entry.processName?.length ?? 0) + 100;
+    return entry.text.length + entry.tag.length + entry.time.length + (entry.processName?.length ?? 0) + (entry.packageName?.length ?? 0) + 100;
   }
   append(data, epoch) {
     if (epoch !== this.epoch || this.closed)
@@ -1796,6 +1830,7 @@ class LogcatController {
     clearTimeout(this.flushTimer);
     this.parser = undefined;
     this.processes.clear();
+    this.packages.clear();
     this.state.pids = [];
   }
   cleanUp() {
@@ -1833,7 +1868,9 @@ class LogcatController {
     if (this.validating || this.cleanup || this.state.status !== "idle") {
       throw new CaptureConflict("A capture is already active or stopping.");
     }
-    const selected = { serial: serial(target.serial), packageName: packageName(target.packageName) };
+    if (target.mode !== undefined && target.mode !== "app" && target.mode !== "device")
+      throw new SafeError("Invalid capture mode.");
+    const selected = { serial: serial(target.serial), packageName: target.mode === "device" ? null : packageName(target.packageName) };
     this.validating = true;
     let source;
     try {
@@ -1843,13 +1880,16 @@ class LogcatController {
     }
     if (this.closed)
       throw new SafeError("The service has stopped.");
+    const sourceKind = source.packageName !== null ? "app" : source.transportId ? "simulator" : "device";
+    const entireDevice = sourceKind === "device";
     const epoch = ++this.epoch;
     this.resetBuffer();
     Object.assign(this.state, selected, {
       runId: this.state.runId + 1,
+      sourceKind,
       status: "starting",
       pids: [],
-      message: WAITING,
+      message: sourceKind === "app" ? WAITING : "Starting capture…",
       lastSeq: 0,
       clearedThroughSeq: 0,
       dropped: { buffer: 0, delivery: 0, truncated: 0 }
@@ -1863,15 +1903,15 @@ class LogcatController {
         await this.options.verifySimulatorCapture(source, source.file, source.transportId);
         if (epoch !== this.epoch)
           return this.snapshot();
-        this.processes = new Map([[pid, source.packageName]]);
+        this.processes = new Map([[pid, source.packageName ?? undefined]]);
         this.state.pids = [pid];
         this.state.message = "Capture started. Stop and Start capture after the simulator app restarts.";
-      } else
+      } else if (!entireDevice)
         await this.poll(source, epoch);
       if (epoch !== this.epoch)
         return this.snapshot();
       const child = this.commands.spawn(source.file, [source.transportId ? "-t" : "-s", source.transportId ?? source.serial, "logcat", "-v", "threadtime", "-T", "1"]);
-      const parser = new ThreadtimeParser((pid) => this.processes.has(pid), (entry) => this.append(entry, epoch), (pid) => this.processes.get(pid));
+      const parser = new ThreadtimeParser((pid) => entireDevice || this.processes.has(pid), (entry) => this.append(entry, epoch), (pid) => this.processes.get(pid), (_, name) => source.transportId ? undefined : source.packageName ?? processPackage(name, this.packages));
       this.parser = parser;
       child.stdout.on("data", (chunk) => {
         if (epoch === this.epoch)
@@ -1888,6 +1928,8 @@ class LogcatController {
         this.fail(epoch, "Logcat reading stopped. Check the connection and restart capture.");
       });
       this.state.status = "running";
+      if (entireDevice)
+        this.state.message = "Capture started.";
       this.changed();
       const flush = () => {
         if (epoch !== this.epoch)
@@ -1896,48 +1938,68 @@ class LogcatController {
         this.flushTimer = setTimeout(flush, 200);
       };
       this.flushTimer = setTimeout(flush, 200);
-      if (!source.transportId)
+      if (entireDevice) {
+        this.loadPackages(source, epoch);
+        this.pollAgain(source, epoch);
+      } else if (!source.transportId)
         this.schedulePoll(source, epoch);
     } catch (error) {
       await this.fail(epoch, this.processFailure(error));
     }
     return this.snapshot();
   }
+  async loadPackages(source, epoch) {
+    try {
+      const output = await this.commands.run(source.file, ["-s", source.serial, "shell", "pm", "list", "packages"]);
+      if (epoch === this.epoch)
+        this.packages = parseLogcatPackages(output);
+    } catch {}
+  }
   async poll(source, epoch) {
     const args = ["-s", source.serial, "shell", "ps"];
     let processes;
     try {
-      processes = parseProcesses(await this.commands.run(source.file, [...args, "-A"]), source.packageName);
+      processes = parseProcesses(await this.commands.run(source.file, [...args, "-A"]), source.packageName ?? undefined);
     } catch {
       if (epoch !== this.epoch)
         return;
-      this.state.pids = [];
       this.processes.clear();
-      this.changed();
-      processes = parseProcesses(await this.commands.run(source.file, args), source.packageName);
+      if (source.packageName !== null) {
+        this.state.pids = [];
+        this.changed();
+      }
+      processes = parseProcesses(await this.commands.run(source.file, args), source.packageName ?? undefined);
     }
     if (epoch !== this.epoch)
+      return;
+    this.processes = processes;
+    if (source.packageName === null)
       return;
     const pids = [...processes.keys()];
     const message = processes.size ? "Capture started." : WAITING;
     const changed = message !== this.state.message || pids.length !== this.state.pids.length || pids.some((pid, i) => pid !== this.state.pids[i]);
-    this.processes = processes;
     this.state.pids = pids;
     this.state.message = message;
     if (changed)
       this.changed();
   }
-  schedulePoll(source, epoch) {
-    this.pollTimer = setTimeout(async () => {
-      if (epoch !== this.epoch)
-        return;
-      try {
-        await this.poll(source, epoch);
-        if (epoch === this.epoch)
-          this.schedulePoll(source, epoch);
-      } catch (error) {
+  async pollAgain(source, epoch) {
+    if (epoch !== this.epoch)
+      return;
+    try {
+      await this.poll(source, epoch);
+    } catch (error) {
+      if (source.packageName !== null) {
         await this.fail(epoch, this.processFailure(error));
+        return;
       }
+    }
+    if (epoch === this.epoch)
+      this.schedulePoll(source, epoch);
+  }
+  schedulePoll(source, epoch) {
+    this.pollTimer = setTimeout(() => {
+      this.pollAgain(source, epoch);
     }, this.options.pollMs ?? 1000);
   }
   processFailure(error) {
@@ -2262,7 +2324,9 @@ function createAdbHubServer(options) {
         return;
       }
       if (url.pathname === "/logcat/start") {
-        reply(200, await logcat.start({ serial: body.serial, packageName: body.packageName }));
+        if (body.mode === "device" && Object.hasOwn(body, "packageName"))
+          throw new SafeError("Device capture does not accept a package name.");
+        reply(200, await logcat.start({ serial: body.serial, mode: body.mode, packageName: body.packageName }));
         return;
       }
       if (url.pathname === "/logcat/stop") {

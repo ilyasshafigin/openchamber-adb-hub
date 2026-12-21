@@ -105,7 +105,10 @@ export function createAdbHubServer(options: {
         } finally { wifiBusy = false; }
         return;
       }
-      if (url.pathname === "/logcat/start") { reply(200, await logcat.start({ serial: body.serial, packageName: body.packageName })); return; }
+      if (url.pathname === "/logcat/start") {
+        if (body.mode === "device" && Object.hasOwn(body, "packageName")) throw new SafeError("Device capture does not accept a package name.");
+        reply(200, await logcat.start({ serial: body.serial, mode: body.mode, packageName: body.packageName })); return;
+      }
       if (url.pathname === "/logcat/stop") { reply(200, await logcat.stop(captureIdentity(body))); return; }
       if (url.pathname === "/logcat/clear") { reply(200, logcat.clear(captureIdentity(body))); return; }
       if (url.pathname === "/apk/start") { reply(200, await installer.start(body)); return; }
