@@ -12,7 +12,7 @@ ADB Hub позволяет запускать Android-приложения, пр
 
 В **Settings → Extensions** добавьте ADB Hub по адресу репозитория:
 
-<https://github.com/ilyasshafigin/openchamber-extension-adb-hub>
+<https://github.com/ilyasshafigin/openchamber-adb-hub>
 
 Чтобы установить расширение из локальной копии, добавьте в **Settings → Extensions** каталог расширения — папку с `package.json`. Подтвердите запуск локального сервиса и запрошенные разрешения.
 

@@ -68,7 +68,12 @@ p { margin: 0; }
 .option:hover { background: var(--oc-hover); }
 .option:focus-visible, summary:focus-visible { outline: 2px solid var(--oc-focus, var(--oc-primary)); outline-offset: -2px; }
 .picker .option { min-height: 40px; }
+:root:not([data-oc-theme="dark"]) .picker .options > :is(.option, .installed-row) { position: relative; }
+:root:not([data-oc-theme="dark"]) .picker .options > :is(.option, .installed-row) + :is(.option, .installed-row)::before { content: ""; position: absolute; top: -2px; right: 8px; left: 8px; border-top: 1px solid color-mix(in srgb, var(--oc-border) 70%, transparent); pointer-events: none; }
+:root:not([data-oc-theme="dark"]) .picker .option:not([aria-pressed="true"]) { background: transparent; }
+:root:not([data-oc-theme="dark"]) .picker .option:not([aria-pressed="true"]):hover:not(:disabled) { background: color-mix(in srgb, var(--hub-inset-bg) 94%, var(--oc-fg)); }
 .picker .option[aria-pressed="true"] { background: var(--oc-selection); color: var(--oc-selection-fg, var(--oc-fg)); box-shadow: inset 3px 0 0 var(--oc-primary, var(--oc-primary-text, var(--oc-fg))); }
+:root:not([data-oc-theme="dark"]) .picker .option[aria-pressed="true"]:hover:not(:disabled) { background-color: color-mix(in srgb, var(--oc-selection) 94%, var(--oc-fg)); }
 .option:disabled { opacity: .55; cursor: not-allowed; }
 .option-content { flex: 1; min-width: 0; }
 .option-title, .option-detail { display: block; overflow-wrap: anywhere; }

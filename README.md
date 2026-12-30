@@ -12,7 +12,7 @@ Demo data.
 
 In **Settings → Extensions**, add ADB Hub using this repository URL:
 
-<https://github.com/ilyasshafigin/openchamber-extension-adb-hub>
+<https://github.com/ilyasshafigin/openchamber-adb-hub>
 
 To install from a local checkout instead, add the extension directory—the folder containing `package.json`—in **Settings → Extensions**. Confirm the local service launch and requested permissions.
 
